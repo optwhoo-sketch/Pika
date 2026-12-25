@@ -3,191 +3,34 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
-<title>Пульт Пики</title>
-<style>
-*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;min-height:100%;background:#ffd84d;color:#33260a;font:600 17px/1.35 ui-rounded,"SF Pro Rounded",system-ui,sans-serif}
-body{user-select:none;-webkit-user-select:none;padding:max(14px,env(safe-area-inset-top)) 16px max(18px,env(safe-area-inset-bottom))}
-main{max-width:440px;margin:auto;display:grid;gap:14px}
-.face{height:150px;background:#33260a;border-radius:34px;display:flex;justify-content:center;gap:64px;align-items:center;overflow:hidden}
-.eye{width:62px;height:84px;border-radius:50%;background:#fff;display:grid;place-items:center;transition:height .15s}
-.eye i{width:30px;height:38px;border-radius:50%;background:#33260a}
-.asleep .eye{height:8px}.asleep .eye i{display:none}
-button{font:inherit;color:inherit;border:0;border-radius:18px;background:#fff3c4;min-height:52px;padding:10px 14px}
-button:active{transform:scale(.97)}
-#connect{background:#33260a;color:#ffd84d;font-size:20px;min-height:62px}
-#status{text-align:center;min-height:1.35em;margin:0}
-#pad{position:relative;touch-action:none;width:min(100%,290px);aspect-ratio:1;margin:auto;border-radius:50%;background:#f3b91f}
-#knob{position:absolute;left:50%;top:50%;width:36%;height:36%;margin:-18% 0 0 -18%;border-radius:50%;background:#e2492f;pointer-events:none}
-.row{display:flex;gap:10px}.row button{flex:1;padding:8px 4px}
-.lamp{min-height:46px}
-label{display:flex;gap:12px;align-items:center}input{flex:1;accent-color:#e2492f}
-#results{margin:0;padding:0;list-style:none}#results li{padding:5px 0}
-</style>
+<title>Пика</title>
+<link rel="stylesheet" href="style.css">
 </head>
-<body>
-<main>
-  <div class="face asleep" id="face"><div class="eye"><i></i></div><div class="eye"><i></i></div></div>
-  <button id="connect">Разбудить Пику</button>
-  <p id="status" role="status">Пика спит</p>
+<body data-mood="happy" data-state="off">
+<button id="face" aria-label="Пика. Нажми, чтобы поговорить">
+  <svg viewBox="0 0 400 300" aria-hidden="true">
+    <g class="cheeks"><ellipse cx="62" cy="196" rx="30" ry="19"/><ellipse cx="338" cy="196" rx="30" ry="19"/></g>
+    <g class="eyes">
+      <g class="eye"><ellipse class="white" cx="128" cy="118" rx="44" ry="58"/><g class="pupil"><ellipse cx="128" cy="122" rx="23" ry="31"/><circle class="spark" cx="137" cy="108" r="8"/></g></g>
+      <g class="eye"><ellipse class="white" cx="272" cy="118" rx="44" ry="58"/><g class="pupil"><ellipse cx="272" cy="122" rx="23" ry="31"/><circle class="spark" cx="281" cy="108" r="8"/></g></g>
+    </g>
+    <g class="shut"><path d="M88 124Q128 158 168 124"/><path d="M232 124Q272 158 312 124"/></g>
+    <g class="hearts"><path d="M128 172C60 122 84 66 128 98C172 66 196 122 128 172Z"/><path d="M272 172C204 122 228 66 272 98C316 66 340 122 272 172Z"/></g>
+    <g class="brows"><path class="left" d="M88 44Q124 28 160 42"/><path class="right" d="M240 42Q276 28 312 44"/></g>
+    <path id="mouth" d=""/>
+  </svg>
+  <span id="caption" role="status">Нажми, чтобы разбудить</span>
+</button>
+<button id="open">Пульт</button>
+<dialog id="drawer">
+  <button id="close">Закрыть</button>
+  <button id="connect">Подключить колёса</button>
+  <p id="status" role="status">Колёса не подключены</p>
   <div id="pad" aria-label="Джойстик"><div id="knob"></div></div>
   <label>Скорость <input id="speed" type="range" min="20" max="100" value="45"></label>
   <div class="row" id="lamps"></div>
   <div class="row" id="faces"></div>
-  <button id="check">Проверить камеру, микрофон и голос</button>
-  <ul id="results"></ul>
-</main>
-<script>
-const $ = id => document.getElementById(id);
-const UART = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
-let device, rx, sending = false, move = null, x = 0, y = 0, touching = false, wasMoving = false;
-const queue = [];
-const say = text => { $('status').textContent = text; };
-
-async function connect() {
-  if (!navigator.bluetooth) {
-    say('Этот браузер не умеет Bluetooth. На айфоне открой страницу в Bluefy, на Маке в Chrome.');
-    return;
-  }
-  try {
-    say('Ищу Пику…');
-    device = await navigator.bluetooth.requestDevice({
-      filters: [{ namePrefix: 'BBC micro:bit' }], optionalServices: [UART]
-    });
-    device.addEventListener('gattserverdisconnected', onLost);
-    const server = await device.gatt.connect();
-    const service = await server.getPrimaryService(UART);
-    // Pick by properties: micro:bit swaps the usual UUIDs of the two characteristics.
-    const all = await service.getCharacteristics();
-    const tx = all.find(c => c.properties.notify || c.properties.indicate);
-    rx = all.find(c => c.properties.write || c.properties.writeWithoutResponse);
-    if (!rx || !tx) throw new Error('на микробите другая прошивка');
-    let text = '';
-    tx.addEventListener('characteristicvaluechanged', e => {
-      text += new TextDecoder().decode(e.target.value);
-      const lines = text.split('\n');
-      text = lines.pop();
-      lines.forEach(onLine);
-    });
-    await tx.startNotifications();
-    $('face').classList.remove('asleep');
-    $('connect').textContent = 'Уложить спать';
-    say('Пика проснулся!');
-  } catch (e) {
-    rx = null;
-    if (device && device.gatt.connected) device.gatt.disconnect();
-    say(e.name === 'NotFoundError' ? 'Пика не выбран. Попробуй ещё раз.' : 'Не получилось: ' + e.message);
-  }
-}
-function onLost() {
-  rx = null; move = null; queue.length = 0;
-  $('face').classList.add('asleep');
-  $('connect').textContent = 'Разбудить Пику';
-  say('Пика уснул');
-}
-function onLine(line) {
-  const m = /^D,(\d+)/.exec(line);
-  if (!m) return;
-  const cm = +m[1];
-  say(cm === 0 ? 'Впереди свободно' : cm < 12 ? 'Ой, впереди стена!' : 'Впереди ' + cm + ' см');
-}
-
-// One write at a time. Only the newest move matters, so moves never pile up.
-async function pump() {
-  if (sending || !rx) return;
-  sending = true;
-  try {
-    while (rx && (queue.length || move)) {
-      let line = queue.shift();
-      if (!line) { line = move; move = null; }
-      const data = new TextEncoder().encode(line + '\n');
-      if (rx.properties.write) await (rx.writeValueWithResponse ? rx.writeValueWithResponse(data) : rx.writeValue(data));
-      else await rx.writeValueWithoutResponse(data);
-    }
-  } catch (e) { say('Команда не дошла: ' + e.message); }
-  sending = false;
-}
-function send(line) { if (rx) { queue.push(line); pump(); } }
-
-function setStick(nx, ny) {
-  const len = Math.hypot(nx, ny);
-  if (len > 1) { nx /= len; ny /= len; }
-  if (Math.hypot(nx, ny) < 0.12) nx = ny = 0;
-  x = nx; y = ny;
-  $('knob').style.transform = `translate(${x * 88}%,${-y * 88}%)`;
-  document.querySelectorAll('.eye i').forEach(i => { i.style.transform = `translate(${x * 14}px,${-y * 20}px)`; });
-}
-function wheels() {
-  const k = +$('speed').value;
-  const clamp = v => Math.round(Math.max(-1, Math.min(1, v)) * k);
-  return [clamp(y + x * 0.7), clamp(y - x * 0.7)];
-}
-const pad = $('pad');
-const point = e => {
-  const r = pad.getBoundingClientRect();
-  setStick((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2);
-};
-pad.addEventListener('pointerdown', e => { touching = true; pad.setPointerCapture(e.pointerId); point(e); });
-pad.addEventListener('pointermove', e => { if (touching) point(e); });
-const release = () => { touching = false; setStick(0, 0); };
-pad.addEventListener('pointerup', release);
-pad.addEventListener('pointercancel', release);
-
-let padActive = false;
-setInterval(() => {
-  const g = [...(navigator.getGamepads ? navigator.getGamepads() : [])].find(Boolean);
-  if (g && !touching) {
-    const gx = g.axes[0] || 0, gy = -(g.axes[1] || 0), on = Math.hypot(gx, gy) > 0.15;
-    if (on || padActive) setStick(on ? gx : 0, on ? gy : 0);
-    padActive = on;
-  }
-  const [l, r] = wheels(), moving = l !== 0 || r !== 0;
-  if (rx && moving) { move = `M,${l},${r}`; pump(); }
-  if (rx && !moving && wasMoving) { move = null; send('S'); }
-  wasMoving = moving;
-}, 120);
-document.addEventListener('visibilitychange', () => { if (document.hidden) release(); });
-
-for (const [name, color, rgb] of [['Красный', '#e2492f', '255,0,0'], ['Зелёный', '#3fae5a', '0,255,0'], ['Синий', '#3b7de0', '0,0,255'], ['Выключить', '#fff3c4', '0,0,0']]) {
-  const b = document.createElement('button');
-  b.className = 'lamp'; b.style.background = color; b.setAttribute('aria-label', 'Фары: ' + name);
-  if (rgb === '0,0,0') b.textContent = 'Выкл';
-  b.onclick = () => send('L,' + rgb);
-  $('lamps').append(b);
-}
-['Рад', 'Грустит', 'Ого', 'Спит', 'Любит'].forEach((name, i) => {
-  const b = document.createElement('button');
-  b.textContent = name; b.style.fontSize = '15px';
-  b.onclick = () => send('F,' + i);
-  $('faces').append(b);
-});
-$('connect').onclick = () => device && device.gatt.connected ? device.gatt.disconnect() : connect();
-
-// Tells us whether the next step (eyes, ears, voice) can live on this page.
-$('check').onclick = async () => {
-  $('results').textContent = '';
-  const report = (name, ok, note = '') => {
-    const li = document.createElement('li');
-    li.textContent = `${ok ? '✅' : '❌'} ${name}${note ? ': ' + note : ''}`;
-    $('results').append(li);
-  };
-  if (window.speechSynthesis) {
-    const u = new SpeechSynthesisUtterance('Привет! Я Пика!');
-    u.lang = 'ru-RU';
-    u.onstart = () => report('Голос', true, 'слышно «Привет»?');
-    u.onerror = e => report('Голос', false, e.error);
-    speechSynthesis.speak(u);
-  } else report('Голос', false);
-  report('Распознавание речи', !!(window.SpeechRecognition || window.webkitSpeechRecognition));
-  for (const [name, want] of [['Камера', { video: { facingMode: 'environment' } }], ['Микрофон', { audio: true }]]) {
-    try {
-      if (!navigator.mediaDevices) throw new Error('недоступно в этом браузере');
-      const stream = await navigator.mediaDevices.getUserMedia(want);
-      stream.getTracks().forEach(t => t.stop());
-      report(name, true);
-    } catch (e) { report(name, false, e.message); }
-  }
-};
-</script>
+</dialog>
+<script type="module" src="pika.js"></script>
 </body>
 </html>

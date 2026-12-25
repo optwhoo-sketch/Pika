@@ -1,0 +1,95 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { request } from 'node:https';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { certificate } from '../brain/certificate.mjs';
+import { Claude, parseReply } from '../brain/claude.mjs';
+import { cleanSpeech } from '../brain/ears.mjs';
+import { pikaServer } from '../brain/server.mjs';
+import { detector, resample, wav } from '../docs/hearing.js';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const fake = () => new Claude({ command: join(here, 'fake-claude.mjs'), persona: 'тест', cwd: tmpdir() });
+
+test('reads the mood tag', () => {
+  assert.deepEqual(parseReply('[sad] Ой, *беда*'), { say: 'Ой, беда', mood: 'sad' });
+  assert.deepEqual(parseReply('Привет'), { say: 'Привет', mood: 'happy' });
+  assert.equal(parseReply('[unknown] Да').say, 'Да');
+});
+
+test('drops what Whisper invents from noise', () => {
+  for (const t of ['', ' [музыка] ', 'Субтитры сделал DimaTorzok', 'Продолжение следует...', '...']) assert.equal(cleanSpeech(t), '');
+  assert.equal(cleanSpeech(' Привет,  Пика! '), 'Привет, Пика!');
+});
+
+test('keeps one conversation, in order, without an API key', async () => {
+  process.env.ANTHROPIC_API_KEY = 'секрет';
+  const claude = fake();
+  const replies = await Promise.all([claude.ask('раз'), claude.ask('два')]);
+  assert.deepEqual(replies.map(r => r.say), ['1: раз, ключ нет', '2: два, ключ нет']);
+  await assert.rejects(claude.ask('лимит'), /limit/);
+  await assert.rejects(claude.ask('умри'), /stopped/);
+  assert.equal((await claude.ask('снова')).say, '1: снова, ключ нет');
+  claude.stop();
+});
+
+test('a missing Claude Code is an error, not a hang', async () => {
+  await assert.rejects(new Claude({ command: '/no/such', persona: '', cwd: tmpdir() }).ask('а'), /ENOENT/);
+});
+
+test('hears one phrase and ignores silence and clicks', () => {
+  const run = (...parts) => {
+    const decide = detector();
+    for (const [level, seconds] of parts) for (let t = 0; t < seconds; t += 0.05) {
+      const s = decide(level, 0.05);
+      if (s === 'done' || s === 'nothing') return s;
+    }
+    return 'waiting';
+  };
+  assert.equal(run([0.003, 1], [0.1, 1], [0.003, 2]), 'done');
+  assert.equal(run([0.003, 20]), 'nothing');
+  assert.equal(run([0.003, 1], [0.1, 0.15], [0.003, 2]), 'nothing');
+  assert.equal(run([0.003, 1], [0.1, 0.6], [0.003, 0.7], [0.1, 0.6], [0.003, 0.7]), 'waiting');
+});
+
+test('sound file is valid', async () => {
+  const samples = resample([new Float32Array(4800).fill(0.5), new Float32Array(4800).fill(0.5)], 48000);
+  assert.equal(samples.length, 3200);
+  const b = Buffer.from(await wav(samples).arrayBuffer());
+  assert.equal(b.toString('latin1', 0, 4) + b.toString('latin1', 8, 16), 'RIFFWAVEfmt ');
+  assert.equal(b.readUInt32LE(24), 16000);
+  assert.equal(b.readInt16LE(44), 16383);
+});
+
+test('serves the page and the conversation over trusted https', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pika-'));
+  const tls = certificate(dir, 'pika-test.local');
+  const ca = execFileSync('openssl', ['x509', '-inform', 'der', '-in', join(dir, 'ca.cer')]);
+  const claude = fake();
+  const server = pikaServer(tls, { pages: join(here, '..', 'docs'), claude, ears: { listen: async b => b.toString() } });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  const call = (method, path, body, origin) => new Promise((resolve, reject) => {
+    const q = request({ host: '127.0.0.1', port, servername: 'pika-test.local', ca, method, path, headers: { host: 'pika-test.local:8443', ...(origin && { origin }) } }, async r => {
+      let text = '';
+      for await (const c of r) text += c;
+      resolve({ status: r.statusCode, text });
+    });
+    q.on('error', reject);
+    q.end(body);
+  });
+  const mine = 'https://pika-test.local:8443';
+  assert.match((await call('GET', '/')).text, /pika\.js/);
+  assert.equal((await call('GET', '/..%2fbrain%2fpersona.md')).status, 404);
+  assert.equal((await call('GET', '/..%2fbrain%2fserver.mjs')).status, 404);
+  assert.deepEqual(JSON.parse((await call('POST', '/api/talk', 'привет', mine)).text), { heard: 'привет', say: '1: привет, ключ нет', mood: 'curious' });
+  assert.deepEqual(JSON.parse((await call('POST', '/api/talk', '', mine)).text), { heard: '' });
+  assert.equal((await call('POST', '/api/talk', 'x', 'https://evil.example')).status, 403);
+  assert.equal((await call('POST', '/api/talk', 'x')).status, 403);
+  assert.equal((await call('POST', '/api/talk', 'умри', mine)).status, 502);
+  claude.stop(); server.close(); server.closeAllConnections();
+});

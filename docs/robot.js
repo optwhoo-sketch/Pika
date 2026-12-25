@@ -1,0 +1,124 @@
+// Bluetooth link to the micro:bit, and the remote control drawer.
+export const $ = id => document.getElementById(id);
+const UART = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+let device, rx, sending = false, move = null, x = 0, y = 0, touching = false, wasMoving = false;
+const queue = [];
+const say = text => { $('status').textContent = text; };
+
+async function connect() {
+  if (!navigator.bluetooth) {
+    say('Этот браузер не умеет Bluetooth. На айфоне открой страницу в Bluefy, на Маке в Chrome.');
+    return;
+  }
+  try {
+    say('Ищу робота…');
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: 'BBC micro:bit' }], optionalServices: [UART]
+    });
+    device.addEventListener('gattserverdisconnected', onLost);
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(UART);
+    // Pick by properties: micro:bit swaps the usual UUIDs of the two characteristics.
+    const all = await service.getCharacteristics();
+    const tx = all.find(c => c.properties.notify || c.properties.indicate);
+    rx = all.find(c => c.properties.write || c.properties.writeWithoutResponse);
+    if (!rx || !tx) throw new Error('на микробите другая прошивка');
+    let text = '';
+    tx.addEventListener('characteristicvaluechanged', e => {
+      text += new TextDecoder().decode(e.target.value);
+      const lines = text.split('\n');
+      text = lines.pop();
+      lines.forEach(onLine);
+    });
+    await tx.startNotifications();
+    $('connect').textContent = 'Отключить колёса';
+    say('Колёса подключены');
+    dispatchEvent(new Event('robot'));
+  } catch (e) {
+    rx = null;
+    if (device && device.gatt.connected) device.gatt.disconnect();
+    say(e.name === 'NotFoundError' ? 'Робот не выбран. Попробуй ещё раз.' : 'Не получилось: ' + e.message);
+  }
+}
+function onLost() {
+  rx = null; move = null; queue.length = 0;
+  $('connect').textContent = 'Подключить колёса';
+  say('Колёса отключились');
+}
+function onLine(line) {
+  const m = /^D,(\d+)/.exec(line);
+  if (!m) return;
+  const cm = +m[1];
+  say(cm === 0 ? 'Впереди свободно' : cm < 12 ? 'Ой, впереди стена!' : 'Впереди ' + cm + ' см');
+}
+
+// One write at a time. Only the newest move matters, so moves never pile up.
+async function pump() {
+  if (sending || !rx) return;
+  sending = true;
+  try {
+    while (rx && (queue.length || move)) {
+      let line = queue.shift();
+      if (!line) { line = move; move = null; }
+      const data = new TextEncoder().encode(line + '\n');
+      if (rx.properties.write) await (rx.writeValueWithResponse ? rx.writeValueWithResponse(data) : rx.writeValue(data));
+      else await rx.writeValueWithoutResponse(data);
+    }
+  } catch (e) { say('Команда не дошла: ' + e.message); }
+  sending = false;
+}
+export function send(line) { if (rx) { queue.push(line); pump(); } }
+
+function setStick(nx, ny) {
+  const len = Math.hypot(nx, ny);
+  if (len > 1) { nx /= len; ny /= len; }
+  if (Math.hypot(nx, ny) < 0.12) nx = ny = 0;
+  x = nx; y = ny;
+  $('knob').style.transform = `translate(${x * 88}%,${-y * 88}%)`;
+  dispatchEvent(new CustomEvent('look', { detail: { x, y } }));
+}
+function wheels() {
+  const k = +$('speed').value;
+  const clamp = v => Math.round(Math.max(-1, Math.min(1, v)) * k);
+  return [clamp(y + x * 0.7), clamp(y - x * 0.7)];
+}
+const pad = $('pad');
+const point = e => {
+  const r = pad.getBoundingClientRect();
+  setStick((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2);
+};
+pad.addEventListener('pointerdown', e => { touching = true; pad.setPointerCapture(e.pointerId); point(e); });
+pad.addEventListener('pointermove', e => { if (touching) point(e); });
+const release = () => { touching = false; setStick(0, 0); };
+pad.addEventListener('pointerup', release);
+pad.addEventListener('pointercancel', release);
+
+let padActive = false;
+setInterval(() => {
+  const g = [...(navigator.getGamepads ? navigator.getGamepads() : [])].find(Boolean);
+  if (g && !touching) {
+    const gx = g.axes[0] || 0, gy = -(g.axes[1] || 0), on = Math.hypot(gx, gy) > 0.15;
+    if (on || padActive) setStick(on ? gx : 0, on ? gy : 0);
+    padActive = on;
+  }
+  const [l, r] = wheels(), moving = l !== 0 || r !== 0;
+  if (rx && moving) { move = `M,${l},${r}`; pump(); }
+  if (rx && !moving && wasMoving) { move = null; send('S'); }
+  wasMoving = moving;
+}, 120);
+document.addEventListener('visibilitychange', () => { if (document.hidden) release(); });
+
+for (const [name, color, rgb] of [['Красный', '#e2492f', '255,0,0'], ['Зелёный', '#3fae5a', '0,255,0'], ['Синий', '#3b7de0', '0,0,255'], ['Выключить', '#fff3c4', '0,0,0']]) {
+  const b = document.createElement('button');
+  b.className = 'lamp'; b.style.background = color; b.setAttribute('aria-label', 'Фары: ' + name);
+  if (rgb === '0,0,0') b.textContent = 'Выкл';
+  b.onclick = () => send('L,' + rgb);
+  $('lamps').append(b);
+}
+['Рад', 'Грустит', 'Ого', 'Спит', 'Любит'].forEach((name, i) => {
+  const b = document.createElement('button');
+  b.textContent = name; b.style.fontSize = '15px';
+  b.onclick = () => send('F,' + i);
+  $('faces').append(b);
+});
+$('connect').onclick = () => device && device.gatt.connected ? device.gatt.disconnect() : connect();
