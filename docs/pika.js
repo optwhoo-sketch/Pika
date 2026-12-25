@@ -116,9 +116,15 @@ document.addEventListener('visibilitychange', () => {
 
 const prepare = () => { keep(HELLO); keep(LOST); };
 $('speaker').value = voice.speaker;
-$('height').value = voice.height;
-for (const id of ['speaker', 'height']) $(id).onchange = async () => {
-  chooseVoice({ [id]: id === 'height' ? Number($(id).value) : $(id).value });
+$('height').value = voice.height * 100;
+$('tempo').value = voice.tempo * 100;
+for (const slider of document.querySelectorAll('input[type=range]')) {
+  const show = () => { slider.nextElementSibling.textContent = slider.value + '%'; };
+  slider.addEventListener('input', show);
+  show();
+}
+for (const id of ['speaker', 'height', 'tempo']) $(id).onchange = async () => {
+  chooseVoice({ [id]: id === 'speaker' ? $(id).value : $(id).value / 100 });
   const awake = document.body.dataset.state !== 'off';
   run?.abort();
   wakeAudio();

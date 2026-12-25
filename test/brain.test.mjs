@@ -82,12 +82,12 @@ test('prepares words for the voice', () => {
 
 test('the voice answers in order and survives a bad phrase and a crash', async () => {
   const voice = new Voice({ command: process.execPath, args: [join(here, 'fake-voice.mjs')] });
-  const [a, b, c] = await Promise.allSettled([voice.say('раз', 'aidar'), voice.say('плохо'), voice.say('два', 'никто')]);
-  assert.equal(a.value.toString(), 'aidar: раз');
+  const [a, b, c] = await Promise.allSettled([voice.say('раз', 'aidar', 64.7), voice.say('плохо'), voice.say('два', 'никто')]);
+  assert.equal(a.value.toString(), 'aidar 65: раз');
   assert.match(b.reason.message, /не справился/);
-  assert.equal(c.value.toString(), 'baya: два');
+  assert.equal(c.value.toString(), 'baya 100: два');
   await assert.rejects(voice.say('умри'), /остановился/);
-  assert.equal((await voice.say('снова')).toString(), 'baya: снова');
+  assert.equal((await voice.say('снова', 'baya', 1)).toString(), 'baya 50: снова');
   voice.stop();
 });
 

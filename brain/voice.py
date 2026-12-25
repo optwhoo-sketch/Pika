@@ -1,4 +1,4 @@
-"""Pika's voice: reads {"text", "speaker"} lines, writes a 4-byte length and a WAV.
+"""Pika's voice: reads {"text", "speaker", "rate"} lines, writes a 4-byte length and a WAV.
 
 A length of 0 means the phrase could not be spoken. Started by voice.mjs.
 """
@@ -19,8 +19,10 @@ torch.set_num_threads(max(1, int(os.environ.get("PIKA_VOICE_THREADS", "4"))))
 model = torch.package.PackageImporter(os.environ["PIKA_VOICE_MODEL"]).load_pickle("tts_models", "model")
 
 
-def speak(text, speaker):
-    sound = model.apply_tts(text=text, speaker=speaker, sample_rate=RATE)
+def speak(text, speaker, rate):
+    # The text has no markup of its own: voice.mjs leaves only letters and punctuation.
+    ssml = f'<speak><prosody rate="{int(rate)}%">{text}</prosody></speak>'
+    sound = model.apply_tts(ssml_text=ssml, speaker=speaker, sample_rate=RATE)
     pcm = (sound.clamp(-1, 1) * 32767).to(torch.int16).numpy().tobytes()
     file = io.BytesIO()
     with wave.open(file, "wb") as w:
@@ -33,7 +35,7 @@ def speak(text, speaker):
 
 # The first phrases are slow, so say them to nobody.
 for _ in range(2):
-    speak("Привет! Я проснулся, давай играть?", "baya")
+    speak("Привет! Я проснулся, давай играть?", "baya", 80)
 
 for line in sys.stdin:
     try:

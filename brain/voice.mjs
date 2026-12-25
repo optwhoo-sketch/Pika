@@ -45,7 +45,8 @@ export class Voice {
     child.on('error', e => lost(e.message));
     child.on('exit', code => lost(`код ${code}`));
   }
-  say(text, speaker) {
+  // `rate` is the speed in percent; the pitch stays the same.
+  say(text, speaker, rate) {
     const words = speakable(text);
     if (!words) return Promise.reject(new Error('нечего сказать'));
     if (!this.child) this.start();
@@ -55,7 +56,7 @@ export class Voice {
       const limit = setTimeout(() => child.kill(), this.timeout);
       const done = f => value => { clearTimeout(limit); f(value); };
       this.waiting.push({ resolve: done(resolve), reject: done(reject) });
-      child.stdin.write(JSON.stringify({ text: words, speaker: SPEAKERS.includes(speaker) ? speaker : SPEAKERS[0] }) + '\n');
+      child.stdin.write(JSON.stringify({ text: words, speaker: SPEAKERS.includes(speaker) ? speaker : SPEAKERS[0], rate: Math.round(Math.min(150, Math.max(50, Number(rate) || 100))) }) + '\n');
     });
   }
   stop() { const child = this.child; this.child = null; child?.kill(); }

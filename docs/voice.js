@@ -2,7 +2,7 @@
 import { audio, voiceMode } from './hearing.js';
 
 const remembered = key => { try { return localStorage.getItem(key); } catch { return null; } };
-export const voice = { speaker: remembered('speaker') ?? 'baya', height: Number(remembered('height')) || 1.12 };
+export const voice = { speaker: remembered('speaker') ?? 'baya', height: Number(remembered('height')) || 1.3, tempo: Number(remembered('tempo')) || 0.85 };
 export function chooseVoice(change) {
   Object.assign(voice, change);
   try { for (const key in change) localStorage.setItem(key, change[key]); } catch {}
@@ -17,20 +17,23 @@ export function parts(text) {
   return all.map(s => s.trim()).filter(s => /[а-яё\d]/i.test(s));
 }
 
+// Playing the sound higher also makes it faster, so the Mac speaks that much slower.
+export const rate = ({ height, tempo }) => Math.round(Math.max(50, tempo / height * 100));
+
 const kept = new Map();
+const keyOf = text => [voice.speaker, rate(voice), text].join();
 async function sound(text) {
-  const key = voice.speaker + text;
+  const key = keyOf(text);
   if (kept.has(key)) return kept.get(key);
-  const r = await fetch('api/voice', { method: 'POST', body: JSON.stringify({ text, speaker: voice.speaker }), signal: AbortSignal.timeout?.(20_000) });
+  const r = await fetch('api/voice', { method: 'POST', body: JSON.stringify({ text, speaker: voice.speaker, rate: rate(voice) }), signal: AbortSignal.timeout?.(20_000) });
   if (!r.ok) throw new Error(r.status);
   return audio().decodeAudioData(await r.arrayBuffer());
 }
 // Prepares a phrase in advance, so that it starts at once.
 export async function keep(text) {
-  const { speaker } = voice;
   for (const part of parts(text)) {
-    const made = await sound(part).catch(() => null);
-    if (made) kept.set(speaker + part, made);
+    const key = keyOf(part), made = await sound(part).catch(() => null);
+    if (made) kept.set(key, made);
   }
 }
 

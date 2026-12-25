@@ -32,7 +32,7 @@ export function handler({ pages, claude, ears, voice }) {
         if (path === '/api/voice') {
           let ask;
           try { ask = JSON.parse(await body(request)); } catch (e) { return send(e.status ?? 400, { error: 'json' }); }
-          const sound = await voice.say(ask?.text, ask?.speaker);
+          const sound = await voice.say(ask?.text, ask?.speaker, ask?.rate);
           response.writeHead(200, { 'content-type': 'audio/wav', 'cache-control': 'no-store' });
           return response.end(sound);
         }
