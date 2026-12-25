@@ -60,17 +60,28 @@ export async function voiceMode() {
   await Promise.race([wakeAudio(), new Promise(r => setTimeout(r, 1000))]);
 }
 
+const MICROPHONE = { echoCancellation: true, noiseSuppression: true };
+const CAMERA = { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 15 } };
 function openMicrophone() {
   session('play-and-record');
-  return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  return navigator.mediaDevices.getUserMedia({ audio: MICROPHONE });
 }
-// Asks for the microphone, without listening yet.
-export async function microphone() {
-  (await openMicrophone()).getTracks().forEach(t => t.stop());
+// Asks for the microphone and the camera in one question, without listening yet.
+// Returns the camera, or null: Pika can talk without eyes, but not without ears.
+export async function permission(withCamera) {
+  let stream = null;
+  if (withCamera) {
+    session('play-and-record');
+    stream = await navigator.mediaDevices.getUserMedia({ audio: MICROPHONE, video: CAMERA }).catch(() => null);
+  }
+  const camera = stream && new MediaStream(stream.getVideoTracks());
+  (stream ?? await openMicrophone()).getAudioTracks().forEach(t => t.stop());
+  return camera;
 }
 
 // Resolves with a WAV blob, or null if nobody spoke or listening was cancelled.
-export async function listen(signal) {
+// `heard` is called once, when speech begins.
+export async function listen(signal, heard = () => {}) {
   const stream = await openMicrophone();
   await wakeAudio();
   const source = context.createMediaStreamSource(stream);
@@ -79,12 +90,14 @@ export async function listen(signal) {
     return await new Promise(resolve => {
       const decide = detector();
       const chunks = [];
+      let speech = false;
       signal?.addEventListener('abort', () => resolve(null), { once: true });
       if (signal?.aborted) resolve(null);
       tap.onaudioprocess = e => {
         const sound = e.inputBuffer.getChannelData(0).slice();
         const state = decide(Math.hypot(...sound) / Math.sqrt(sound.length), sound.length / context.sampleRate);
         chunks.push(sound);
+        if (state === 'speech' && !speech) { speech = true; heard(); }
         // Before speech, keep only the last moment, so the first sound isn't cut.
         if (state === 'waiting' && chunks.length > 10) chunks.shift();
         if (state === 'nothing') resolve(null);

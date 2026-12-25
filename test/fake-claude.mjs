@@ -3,7 +3,9 @@
 import { createInterface } from 'node:readline';
 let turn = 0;
 createInterface({ input: process.stdin }).on('line', line => {
-  const text = JSON.parse(line).message.content[0].text;
+  const { content } = JSON.parse(line).message;
+  const picture = content.find(c => c.type === 'image');
+  const text = content.find(c => c.type === 'text').text + (picture ? ` + снимок ${Buffer.from(picture.source.data, 'base64').length}` : '');
   if (text === 'умри') process.exit(3);
   const out = o => console.log(JSON.stringify(o));
   if (!turn++) out({ type: 'system', subtype: 'init' });

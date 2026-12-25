@@ -46,13 +46,16 @@ export class Claude {
     });
   }
 
-  ask(text) {
-    const turn = this.queue.then(() => this.turn(text));
+  // `picture` is a JPEG of what Pika sees at this moment, or nothing.
+  ask(text, picture) {
+    const turn = this.queue.then(() => this.turn(text, picture));
     this.queue = turn.catch(() => {});
     return turn;
   }
 
-  async turn(text) {
+  async turn(text, picture) {
+    const content = [{ type: 'text', text }];
+    if (picture) content.unshift({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: picture.toString('base64') } });
     if (!this.child) this.start();
     const { child } = this;
     let timer;
@@ -60,7 +63,7 @@ export class Claude {
       const reply = await new Promise((resolve, reject) => {
         this.waiter = { child, resolve, reject };
         timer = setTimeout(() => { child.kill(); reject(new Error('Claude Code took too long')); }, this.timeout);
-        child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } }) + '\n');
+        child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n');
       });
       return parseReply(reply);
     } finally {

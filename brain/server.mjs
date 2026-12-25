@@ -4,17 +4,34 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
-const MAX_AUDIO = 1_200_000; // more than 30 seconds of 16 kHz speech
+const MAX_BODY = 1_600_000; // more than 30 seconds of 16 kHz speech and a photo
+const STARTLED = '(Ты вздрогнул и ойкнул: перед тобой вдруг что-то появилось или резко шевельнулось. На снимке то, что видно теперь. Скажи одну короткую фразу о том, что это оказалось.)';
 
 async function body(request) {
   const parts = [];
   let size = 0;
   for await (const part of request) {
     size += part.length;
-    if (size > MAX_AUDIO) throw Object.assign(new Error('too long'), { status: 413 });
+    if (size > MAX_BODY) throw Object.assign(new Error('too long'), { status: 413 });
     parts.push(part);
   }
   return Buffer.concat(parts);
+}
+
+// The phone sends a form with the sound, the photo, or both.
+async function form(request) {
+  const data = await body(request);
+  let fields;
+  try {
+    fields = await new Response(data, { headers: { 'content-type': request.headers['content-type'] ?? '' } }).formData();
+  } catch { throw Object.assign(new Error('not a form'), { status: 400 }); }
+  const file = async name => {
+    const f = fields.get(name);
+    return f && typeof f !== 'string' ? Buffer.from(await f.arrayBuffer()) : null;
+  };
+  const [sound, picture] = [await file('sound'), await file('picture')];
+  if (!sound && !picture || picture && !picture.subarray(0, 2).equals(Buffer.from([0xff, 0xd8]))) throw Object.assign(new Error('bad form'), { status: 400 });
+  return { sound, picture };
 }
 
 export function handler({ pages, claude, ears, voice }) {
@@ -36,10 +53,11 @@ export function handler({ pages, claude, ears, voice }) {
           response.writeHead(200, { 'content-type': 'audio/wav', 'cache-control': 'no-store' });
           return response.end(sound);
         }
-        const heard = await ears.listen(await body(request));
-        if (!heard) return send(200, { heard: '' });
-        console.log('Друг:', heard);
-        const reply = await claude.ask(heard);
+        const { sound, picture } = await form(request);
+        const heard = sound ? await ears.listen(sound) : '';
+        if (sound && !heard) return send(200, { heard: '' });
+        console.log(sound ? `Друг: ${heard}` : 'Пика вздрогнул');
+        const reply = await claude.ask(heard || STARTLED, picture);
         console.log(`Пика [${reply.mood}]:`, reply.say);
         return send(200, { heard, ...reply });
       }
