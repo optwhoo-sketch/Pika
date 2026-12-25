@@ -5,8 +5,9 @@ import { spawn } from 'node:child_process';
 const PHANTOMS = /субтитр|продолжение следует|dimatorzok|спасибо за просмотр/i;
 
 export function cleanSpeech(text) {
-  const t = String(text ?? '').replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
-  return PHANTOMS.test(t) || !/\p{L}|\d/u.test(t) ? '' : t.slice(0, 1000);
+  const t = String(text ?? '').replace(/\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|♪/g, ' ').replace(/\s+/g, ' ').trim();
+  const caption = t.length > 5 && t === t.toUpperCase(); // «МУЗЫКА» from a subtitle, not speech
+  return caption || PHANTOMS.test(t) || !/\p{L}|\d/u.test(t) ? '' : t.slice(0, 1000);
 }
 
 // Whisper always works through 30 seconds of sound (1500 steps). Giving it only

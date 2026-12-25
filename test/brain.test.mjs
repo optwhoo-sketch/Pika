@@ -22,7 +22,8 @@ test('reads the mood tag', () => {
 });
 
 test('drops what Whisper invents from noise', () => {
-  for (const t of ['', ' [музыка] ', 'Субтитры сделал DimaTorzok', 'Продолжение следует...', '...']) assert.equal(cleanSpeech(t), '');
+  for (const t of ['', ' [музыка] ', 'Субтитры сделал DimaTorzok', 'Продолжение следует...', '...', '*звук птиц*', 'РАГОЧЕСКАЯ МУЗЫКА']) assert.equal(cleanSpeech(t), '');
+  assert.equal(cleanSpeech('ДА!'), 'ДА!');
   assert.equal(cleanSpeech(' Привет,  Пика! '), 'Привет, Пика!');
 });
 
