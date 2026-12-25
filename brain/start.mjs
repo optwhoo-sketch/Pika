@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { certificate } from './certificate.mjs';
 import { Claude } from './claude.mjs';
 import { Ears } from './ears.mjs';
+import { Voice } from './voice.mjs';
 import { pikaServer, welcomeServer } from './server.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -36,13 +37,17 @@ const ears = new Ears({
   gpu: !intel,
   threads: intel ? Math.max(2, Math.floor(availableParallelism() / 2)) : 4,
 });
+const python = join(home, 'voices', 'venv', 'bin', 'python');
+if (!existsSync(python)) console.error('Голос не установлен (см. brain/README.md), Пика будет говорить голосом телефона.');
+const voice = new Voice({ command: python });
 const tls = certificate(join(home, 'certificate'), host);
 
 ears.start();
 claude.start();
-pikaServer(tls, { pages: join(here, '..', 'docs'), claude, ears }).listen(8443, () => console.log(`Пика живёт тут: ${address}`));
+if (existsSync(python)) voice.start();
+pikaServer(tls, { pages: join(here, '..', 'docs'), claude, ears, voice }).listen(8443, () => console.log(`Пика живёт тут: ${address}`));
 welcomeServer(tls.authority, address).listen(8080, () => console.log(`Первое знакомство, в Safari на айфоне: http://${host}:8080/`));
 
 // Keep the Mac awake while Pika is running.
 if (process.platform === 'darwin') (await import('node:child_process')).spawn('caffeinate', ['-i', '-w', String(process.pid)], { stdio: 'ignore' });
-for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { claude.stop(); ears.stop(); process.exit(0); });
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { claude.stop(); ears.stop(); voice.stop(); process.exit(0); });

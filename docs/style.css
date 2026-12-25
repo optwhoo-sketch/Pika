@@ -37,4 +37,4 @@ dialog>*{width:100%;max-width:440px;justify-self:center}
 #knob{position:absolute;left:50%;top:50%;width:36%;height:36%;margin:-18% 0 0 -18%;border-radius:50%;background:#e2492f;pointer-events:none}
 .row{display:flex;gap:10px}.row button{flex:1;padding:8px 4px}
 .lamp{min-height:46px}
-label{display:flex;gap:12px;align-items:center}input{flex:1;accent-color:#e2492f}
+label{display:flex;gap:12px;align-items:center}select{flex:1;font:inherit;color:inherit;min-height:46px;border:0;border-radius:14px;background:#fff3c4;padding:0 12px}input{flex:1;accent-color:#e2492f}

@@ -48,24 +48,31 @@ export function detector() {
 }
 
 let context;
-export function wakeAudio() {
-  context ??= new (window.AudioContext || window.webkitAudioContext)();
-  return context.resume();
-}
+export const audio = () => context ??= new (window.AudioContext || window.webkitAudioContext)();
+export const wakeAudio = () => audio().resume();
 
 // iOS treats web sound as background sound, which silent mode mutes. As 'playback'
 // it is heard anyway, but the microphone needs its own mode.
 const session = type => { try { if (navigator.audioSession) navigator.audioSession.type = type; } catch {} };
-export function voiceMode() {
-  context?.suspend();
+export async function voiceMode() {
   session('playback');
+  // Waking can hang after a phone call; then the phrase is late, not lost.
+  await Promise.race([wakeAudio(), new Promise(r => setTimeout(r, 1000))]);
+}
+
+function openMicrophone() {
+  session('play-and-record');
+  return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+}
+// Asks for the microphone, without listening yet.
+export async function microphone() {
+  (await openMicrophone()).getTracks().forEach(t => t.stop());
 }
 
 // Resolves with a WAV blob, or null if nobody spoke or listening was cancelled.
 export async function listen(signal) {
-  session('play-and-record');
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
-  await context.resume();
+  const stream = await openMicrophone();
+  await wakeAudio();
   const source = context.createMediaStreamSource(stream);
   const tap = context.createScriptProcessor(2048, 1, 1);
   try {

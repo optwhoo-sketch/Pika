@@ -17,7 +17,7 @@ async function body(request) {
   return Buffer.concat(parts);
 }
 
-export function handler({ pages, claude, ears }) {
+export function handler({ pages, claude, ears, voice }) {
   return async (request, response) => {
     const send = (status, value) => {
       response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -25,10 +25,17 @@ export function handler({ pages, claude, ears }) {
     };
     try {
       const path = decodeURIComponent(new URL(request.url, 'https://pika').pathname);
-      if (path === '/api/talk') {
+      if (path === '/api/talk' || path === '/api/voice') {
         if (request.method !== 'POST') return send(405, { error: 'method' });
         // Only Pika's own page may talk to the brain, not other sites open in a browser.
         if (request.headers.origin !== `https://${request.headers.host}`) return send(403, { error: 'origin' });
+        if (path === '/api/voice') {
+          let ask;
+          try { ask = JSON.parse(await body(request)); } catch (e) { return send(e.status ?? 400, { error: 'json' }); }
+          const sound = await voice.say(ask?.text, ask?.speaker);
+          response.writeHead(200, { 'content-type': 'audio/wav', 'cache-control': 'no-store' });
+          return response.end(sound);
+        }
         const heard = await ears.listen(await body(request));
         if (!heard) return send(200, { heard: '' });
         console.log('Друг:', heard);

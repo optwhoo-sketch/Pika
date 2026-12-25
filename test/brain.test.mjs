@@ -10,6 +10,7 @@ import { certificate } from '../brain/certificate.mjs';
 import { Claude, parseReply } from '../brain/claude.mjs';
 import { cleanSpeech, steps } from '../brain/ears.mjs';
 import { pikaServer } from '../brain/server.mjs';
+import { speakable, Voice } from '../brain/voice.mjs';
 import { detector, resample, wav } from '../docs/hearing.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -73,12 +74,29 @@ test('sound file is valid', async () => {
   assert.equal(b.readInt16LE(44), 16383);
 });
 
+test('prepares words for the voice', () => {
+  assert.equal(speakable('Я Пика — робот… 2 «друга» 🙂 ok!'), 'Я П+ика - робот... два друга!');
+  assert.equal(speakable('Пикальный пикап'), 'Пикальный пикап');
+  assert.equal(speakable('🙂 !'), '');
+});
+
+test('the voice answers in order and survives a bad phrase and a crash', async () => {
+  const voice = new Voice({ command: process.execPath, args: [join(here, 'fake-voice.mjs')] });
+  const [a, b, c] = await Promise.allSettled([voice.say('раз', 'aidar'), voice.say('плохо'), voice.say('два', 'никто')]);
+  assert.equal(a.value.toString(), 'aidar: раз');
+  assert.match(b.reason.message, /не справился/);
+  assert.equal(c.value.toString(), 'baya: два');
+  await assert.rejects(voice.say('умри'), /остановился/);
+  assert.equal((await voice.say('снова')).toString(), 'baya: снова');
+  voice.stop();
+});
+
 test('serves the page and the conversation over trusted https', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'pika-'));
   const tls = certificate(dir, 'pika-test.local');
   const ca = execFileSync('openssl', ['x509', '-inform', 'der', '-in', join(dir, 'ca.cer')]);
   const claude = fake();
-  const server = pikaServer(tls, { pages: join(here, '..', 'docs'), claude, ears: { listen: async b => b.toString() } });
+  const server = pikaServer(tls, { pages: join(here, '..', 'docs'), claude, ears: { listen: async b => b.toString() }, voice: { say: async (text, speaker) => { if (!text) throw new Error('x'); return Buffer.from(speaker + text); } } });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const { port } = server.address();
   const call = (method, path, body, origin) => new Promise((resolve, reject) => {
@@ -99,5 +117,9 @@ test('serves the page and the conversation over trusted https', async () => {
   assert.equal((await call('POST', '/api/talk', 'x', 'https://evil.example')).status, 403);
   assert.equal((await call('POST', '/api/talk', 'x')).status, 403);
   assert.equal((await call('POST', '/api/talk', 'умри', mine)).status, 502);
+  assert.equal((await call('POST', '/api/voice', '{"text":"да","speaker":"baya"}', mine)).text, 'bayaда');
+  assert.equal((await call('POST', '/api/voice', '{"text":"да"}', 'https://evil.example')).status, 403);
+  assert.equal((await call('POST', '/api/voice', 'мусор', mine)).status, 400);
+  assert.equal((await call('POST', '/api/voice', 'null', mine)).status, 502);
   claude.stop(); server.close(); server.closeAllConnections();
 });

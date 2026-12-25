@@ -1,6 +1,7 @@
 // Pika's face, voice and conversation.
 import { $, send } from './robot.js';
-import { listen, wakeAudio, voiceMode } from './hearing.js';
+import { listen, microphone, wakeAudio } from './hearing.js';
+import { chooseVoice, hush, keep, say, voice } from './voice.js';
 
 const LIGHTS = { happy: '0,120,0', sad: '0,0,90', surprised: '120,90,0', sleepy: '10,0,20', love: '140,0,40', curious: '0,90,120', grumpy: '140,20,0' };
 const MATRIX = { happy: 0, sad: 1, surprised: 2, sleepy: 3, love: 4, curious: 2, grumpy: 1 };
@@ -10,6 +11,7 @@ const MOUTHS = {
 };
 const TALKING = ['M170 232Q200 242 230 232', 'M168 222Q200 226 232 222Q228 262 200 262Q172 262 168 222Z', 'M176 224Q200 226 224 224Q222 250 200 250Q178 250 176 224Z'];
 
+const HELLO = 'Привет! Я проснулся!', LOST = 'Ой, я потерял свой мозг. Проверьте, пожалуйста, Мак.';
 let mood = 'happy', run = null, chatter;
 const state = (name, caption) => { document.body.dataset.state = name; $('caption').textContent = caption; };
 
@@ -25,26 +27,15 @@ function showMood() {
 }
 function setMood(next) { mood = MOUTHS[next] ? next : 'happy'; showMood(); }
 
-function speak(text) {
-  voiceMode();
-  return new Promise(resolve => {
-    const words = new SpeechSynthesisUtterance(text);
-    words.lang = 'ru-RU';
-    const voice = speechSynthesis.getVoices().find(v => v.lang.replace('_', '-') === 'ru-RU');
-    if (voice) words.voice = voice;
-    words.pitch = 1.6;
-    words.rate = 1.05;
-    // Safari sometimes never reports the end, so there is a limit by length.
-    const limit = setTimeout(done, 3000 + text.length * 130);
-    // Without a start the phone is not making any sound, so say so on the screen.
-    const mute = setTimeout(() => { $('caption').textContent = 'Голос не включился. ' + text; }, 2500);
-    function done() { clearTimeout(limit); clearTimeout(mute); clearInterval(chatter); mouth(MOUTHS[mood]); resolve(); }
-    words.onstart = () => clearTimeout(mute);
-    words.onend = words.onerror = done;
+async function speak(text) {
+  clearInterval(chatter);
+  await say(text, () => {
+    state('speaking', text);
     clearInterval(chatter);
     chatter = setInterval(() => mouth(TALKING[Math.floor(Math.random() * TALKING.length)]), 120);
-    speechSynthesis.speak(words);
   });
+  clearInterval(chatter);
+  mouth(MOUTHS[mood]);
 }
 
 async function ask(sound, signal) {
@@ -68,15 +59,14 @@ async function talk(signal) {
     try { reply = await ask(sound, signal); } catch {
       if (signal.aborted) return;
       setMood('sad');
-      state('speaking', 'Не могу дозваться до мозга на Маке');
-      await speak('Ой, я потерял свой мозг. Проверьте, пожалуйста, Мак.');
+      await speak(LOST);
+      if (signal.aborted) return;
       state('idle', 'Нажми, чтобы попробовать ещё раз');
       return;
     }
     if (signal.aborted) return;
     if (!reply.say) continue;
     setMood(reply.mood);
-    state('speaking', reply.say);
     await speak(reply.say);
   }
 }
@@ -84,7 +74,7 @@ async function talk(signal) {
 function stop() {
   run?.abort();
   run = null;
-  speechSynthesis.cancel();
+  hush();
 }
 
 $('face').onclick = async () => {
@@ -96,13 +86,20 @@ $('face').onclick = async () => {
   run?.abort();
   const mine = run = new AbortController();
   const sleeping = document.body.dataset.state === 'off';
-  // Both need a tap the first time: iOS keeps sound and voice off until then.
+  // iOS keeps the sound off until a tap.
   wakeAudio();
   navigator.wakeLock?.request('screen').catch(() => {});
   if (sleeping) {
+    // The question about the microphone comes first, so it doesn't cut into the greeting.
+    $('caption').textContent = 'Разреши микрофон, и я проснусь';
+    try { await microphone(); } catch {
+      state('off', 'Без микрофона я не услышу. Нажми и разреши');
+      mine.abort();
+      return;
+    }
+    if (mine.signal.aborted) return;
     showMood();
-    state('speaking', 'Привет! Я проснулся!');
-    await speak('Привет! Я проснулся!');
+    await speak(HELLO);
   }
   if (!mine.signal.aborted) talk(mine.signal);
 };
@@ -116,5 +113,18 @@ $('close').onclick = () => $('drawer').close();
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && run) { stop(); state('idle', 'Нажми, чтобы поговорить'); }
 });
+
+const prepare = () => { keep(HELLO); keep(LOST); };
+$('speaker').value = voice.speaker;
+$('height').value = voice.height;
+for (const id of ['speaker', 'height']) $(id).onchange = async () => {
+  chooseVoice({ [id]: id === 'height' ? Number($(id).value) : $(id).value });
+  const awake = document.body.dataset.state !== 'off';
+  run?.abort();
+  wakeAudio();
+  await say('Привет, я Пика! Давай играть в прятки?');
+  if (awake) state('idle', 'Нажми, чтобы поговорить');
+  prepare();
+};
 mouth(MOUTHS.sleepy);
-speechSynthesis.getVoices();
+prepare();
