@@ -8,12 +8,12 @@ A small program for a Mac at home. The phone sends it what it heard, the Mac tur
 
 ## Install once
 
-```bash
-brew install node whisper-cpp
-mkdir -p ~/.pika
-curl -L -o ~/.pika/whisper.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin
-claude auth status   # must show a Claude plan, not an API key
-```
+Install [Node](https://nodejs.org) 18 or newer and Claude Code, and check that `claude auth status` shows a Claude plan, not an API key. If it is signed out: `claude auth login`.
+
+Then whisper.cpp and its model:
+
+- **Apple chip:** `brew install whisper-cpp`, and download [ggml-large-v3-turbo-q5_0.bin](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin) into `~/.pika/models/`.
+- **Intel:** Homebrew has no ready build, so [build whisper.cpp](https://github.com/ggml-org/whisper.cpp) in `~/.pika/whisper.cpp` (the program must end up in `build/bin/`), and download [ggml-small-q5_1.bin](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin) into `~/.pika/models/`.
 
 ## Run
 

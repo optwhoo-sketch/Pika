@@ -1,7 +1,7 @@
 // Run on the Mac: node brain/start.mjs
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { homedir, hostname } from 'node:os';
+import { availableParallelism, homedir, hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { certificate } from './certificate.mjs';
@@ -14,7 +14,11 @@ const home = join(homedir(), '.pika'); // the model, the certificate and an empt
 const room = join(home, 'room');
 mkdirSync(room, { recursive: true, mode: 0o700 });
 
-const model = join(home, 'whisper.bin');
+// An Intel Mac needs the small model without the graphics card; with it, or with
+// the large model, a phrase takes 3 to 25 seconds instead of under one.
+const intel = process.arch === 'x64';
+const model = join(home, 'models', intel ? 'ggml-small-q5_1.bin' : 'ggml-large-v3-turbo-q5_0.bin');
+const built = join(home, 'whisper.cpp', 'build', 'bin', 'whisper-server');
 if (!existsSync(model)) {
   console.error(`Нет модели для слуха: ${model}. Как её скачать, написано в brain/README.md.`);
   process.exit(1);
@@ -26,7 +30,12 @@ const host = `${name}.local`.toLowerCase();
 const address = `https://${host}:8443/`;
 
 const claude = new Claude({ persona: readFileSync(join(here, 'persona.md'), 'utf8'), model: process.env.PIKA_MODEL ?? 'sonnet', cwd: room });
-const ears = new Ears({ model });
+const ears = new Ears({
+  model,
+  command: existsSync(built) ? built : 'whisper-server',
+  gpu: !intel,
+  threads: intel ? Math.max(2, Math.floor(availableParallelism() / 2)) : 4,
+});
 const tls = certificate(join(home, 'certificate'), host);
 
 ears.start();

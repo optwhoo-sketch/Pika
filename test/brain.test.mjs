@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { certificate } from '../brain/certificate.mjs';
 import { Claude, parseReply } from '../brain/claude.mjs';
-import { cleanSpeech } from '../brain/ears.mjs';
+import { cleanSpeech, steps } from '../brain/ears.mjs';
 import { pikaServer } from '../brain/server.mjs';
 import { detector, resample, wav } from '../docs/hearing.js';
 
@@ -24,6 +24,13 @@ test('reads the mood tag', () => {
 test('drops what Whisper invents from noise', () => {
   for (const t of ['', ' [музыка] ', 'Субтитры сделал DimaTorzok', 'Продолжение следует...', '...']) assert.equal(cleanSpeech(t), '');
   assert.equal(cleanSpeech(' Привет,  Пика! '), 'Привет, Пика!');
+});
+
+test('gives Whisper only as much time as the phrase needs', () => {
+  const bytes = seconds => 44 + seconds * 32000;
+  assert.equal(steps(bytes(2)), 512);
+  assert.equal(steps(bytes(15)), 878);
+  assert.equal(steps(bytes(40)), 1500);
 });
 
 test('keeps one conversation, in order, without an API key', async () => {
