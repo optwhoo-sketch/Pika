@@ -1,6 +1,6 @@
 // Pika's face, voice and conversation.
 import { $, send } from './robot.js';
-import { listen, wakeAudio } from './hearing.js';
+import { listen, wakeAudio, voiceMode } from './hearing.js';
 
 const LIGHTS = { happy: '0,120,0', sad: '0,0,90', surprised: '120,90,0', sleepy: '10,0,20', love: '140,0,40', curious: '0,90,120', grumpy: '140,20,0' };
 const MATRIX = { happy: 0, sad: 1, surprised: 2, sleepy: 3, love: 4, curious: 2, grumpy: 1 };
@@ -26,6 +26,7 @@ function showMood() {
 function setMood(next) { mood = MOUTHS[next] ? next : 'happy'; showMood(); }
 
 function speak(text) {
+  voiceMode();
   return new Promise(resolve => {
     const words = new SpeechSynthesisUtterance(text);
     words.lang = 'ru-RU';
@@ -35,7 +36,10 @@ function speak(text) {
     words.rate = 1.05;
     // Safari sometimes never reports the end, so there is a limit by length.
     const limit = setTimeout(done, 3000 + text.length * 130);
-    function done() { clearTimeout(limit); clearInterval(chatter); mouth(MOUTHS[mood]); resolve(); }
+    // Without a start the phone is not making any sound, so say so on the screen.
+    const mute = setTimeout(() => { $('caption').textContent = 'Голос не включился. ' + text; }, 2500);
+    function done() { clearTimeout(limit); clearTimeout(mute); clearInterval(chatter); mouth(MOUTHS[mood]); resolve(); }
+    words.onstart = () => clearTimeout(mute);
     words.onend = words.onerror = done;
     clearInterval(chatter);
     chatter = setInterval(() => mouth(TALKING[Math.floor(Math.random() * TALKING.length)]), 120);
@@ -72,7 +76,7 @@ async function talk(signal) {
     if (signal.aborted) return;
     if (!reply.say) continue;
     setMood(reply.mood);
-    state('speaking', '');
+    state('speaking', reply.say);
     await speak(reply.say);
   }
 }
@@ -97,7 +101,7 @@ $('face').onclick = async () => {
   navigator.wakeLock?.request('screen').catch(() => {});
   if (sleeping) {
     showMood();
-    state('speaking', '');
+    state('speaking', 'Привет! Я проснулся!');
     await speak('Привет! Я проснулся!');
   }
   if (!mine.signal.aborted) talk(mine.signal);

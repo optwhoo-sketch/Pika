@@ -53,8 +53,17 @@ export function wakeAudio() {
   return context.resume();
 }
 
+// iOS treats web sound as background sound, which silent mode mutes. As 'playback'
+// it is heard anyway, but the microphone needs its own mode.
+const session = type => { try { if (navigator.audioSession) navigator.audioSession.type = type; } catch {} };
+export function voiceMode() {
+  context?.suspend();
+  session('playback');
+}
+
 // Resolves with a WAV blob, or null if nobody spoke or listening was cancelled.
 export async function listen(signal) {
+  session('play-and-record');
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
   await context.resume();
   const source = context.createMediaStreamSource(stream);
