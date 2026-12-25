@@ -1,0 +1,20 @@
+{
+    "name": "pika-robot",
+    "version": "0.1.0",
+    "description": "Pika: drive the TPBot over Bluetooth",
+    "dependencies": {
+        "core": "*",
+        "bluetooth": "*",
+        "pxt-TPBot": "github:elecfreaks/pxt-TPBot#v2.0.7"
+    },
+    "files": ["main.ts", "README.md"],
+    "supportedTargets": ["microbit"],
+    "yotta": {
+        "config": {
+            "microbit-dal": {
+                "bluetooth": { "open": 1, "whitelist": 0, "security_level": null }
+            }
+        }
+    },
+    "preferredEditor": "tsprj"
+}
