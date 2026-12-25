@@ -38,13 +38,15 @@ const ears = new Ears({
   threads: intel ? Math.max(2, Math.floor(availableParallelism() / 2)) : 4,
 });
 const python = join(home, 'voices', 'venv', 'bin', 'python');
-if (!existsSync(python)) console.error('Голос не установлен (см. brain/README.md), Пика будет говорить голосом телефона.');
-const voice = new Voice({ command: python });
+const speech = join(home, 'voices', 'v5_6_ru.pt');
+const canSpeak = existsSync(python) && existsSync(speech);
+if (!canSpeak) console.error('Голос не установлен (см. brain/README.md), Пика будет говорить голосом телефона.');
+const voice = new Voice({ command: python, env: { PIKA_VOICE_MODEL: speech } });
 const tls = certificate(join(home, 'certificate'), host);
 
 ears.start();
 claude.start();
-if (existsSync(python)) voice.start();
+if (canSpeak) voice.start();
 pikaServer(tls, { pages: join(here, '..', 'docs'), claude, ears, voice }).listen(8443, () => console.log(`Пика живёт тут: ${address}`));
 welcomeServer(tls.authority, address).listen(8080, () => console.log(`Первое знакомство, в Safari на айфоне: http://${host}:8080/`));
 

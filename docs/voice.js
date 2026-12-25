@@ -14,7 +14,7 @@ export function parts(text) {
   for (const s of text.match(/[^.!?…]+[.!?…]*\s*/g) ?? [text]) {
     if (all.length && all.at(-1).trim().length < 25) all[all.length - 1] += s; else all.push(s);
   }
-  return all.map(s => s.trim()).filter(Boolean);
+  return all.map(s => s.trim()).filter(s => /[а-яё\d]/i.test(s));
 }
 
 const kept = new Map();

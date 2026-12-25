@@ -20,7 +20,7 @@ export function speakable(text) {
 
 export class Voice {
   waiting = [];
-  constructor({ command, args = [SCRIPT], env = {}, timeout = 20_000 }) {
+  constructor({ command, args = [SCRIPT], env = {}, timeout = 30_000 }) {
     Object.assign(this, { command, args, env, timeout });
   }
   start() {

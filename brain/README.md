@@ -19,7 +19,8 @@ The voice is [Silero](https://github.com/snakers4/silero-models), made on the Ma
 
 ```bash
 python3 -m venv ~/.pika/voices/venv
-~/.pika/voices/venv/bin/pip install silero numpy
+~/.pika/voices/venv/bin/pip install torch 'numpy<2'
+curl -o ~/.pika/voices/v5_6_ru.pt https://models.silero.ai/models/tts/ru/v5_6_ru.pt
 ```
 
 Without it Pika speaks with the phone's own, more robotic voice. The speaker and the height of the voice are chosen on the page, under «Пульт».

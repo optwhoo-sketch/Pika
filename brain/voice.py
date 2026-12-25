@@ -9,15 +9,14 @@ import struct
 import sys
 import wave
 
-RATE = 24000
+RATE = 48000
 out = sys.stdout.buffer
 sys.stdout = sys.stderr  # so that a library's messages don't end up in the sound
 
 import torch  # noqa: E402
-from silero import silero_tts  # noqa: E402
 
 torch.set_num_threads(max(1, int(os.environ.get("PIKA_VOICE_THREADS", "4"))))
-model, _ = silero_tts(language="ru", speaker=os.environ.get("PIKA_VOICE_MODEL", "v5_ru"))
+model = torch.package.PackageImporter(os.environ["PIKA_VOICE_MODEL"]).load_pickle("tts_models", "model")
 
 
 def speak(text, speaker):
@@ -31,6 +30,10 @@ def speak(text, speaker):
         w.writeframes(pcm)
     return file.getvalue()
 
+
+# The first phrases are slow, so say them to nobody.
+for _ in range(2):
+    speak("Привет! Я проснулся, давай играть?", "baya")
 
 for line in sys.stdin:
     try:
