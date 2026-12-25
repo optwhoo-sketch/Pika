@@ -1,5 +1,5 @@
 // Pika's face, voice and conversation.
-import { $, send } from './robot.js';
+import { $, connected, perform, send } from './robot.js';
 import { listen, microphone, wakeAudio } from './hearing.js';
 import { chooseVoice, hush, keep, say, voice } from './voice.js';
 
@@ -27,9 +27,10 @@ function showMood() {
 }
 function setMood(next) { mood = MOUTHS[next] ? next : 'happy'; showMood(); }
 
-async function speak(text) {
+async function speak(text, started) {
   clearInterval(chatter);
   await say(text, () => {
+    started?.();
     state('speaking', text);
     clearInterval(chatter);
     chatter = setInterval(() => mouth(TALKING[Math.floor(Math.random() * TALKING.length)]), 120);
@@ -39,7 +40,7 @@ async function speak(text) {
 }
 
 async function ask(sound, signal) {
-  const response = await fetch('api/talk', { method: 'POST', body: sound, signal });
+  const response = await fetch('api/talk' + (connected() ? '?wheels' : ''), { method: 'POST', body: sound, signal });
   if (!response.ok) throw new Error(response.status);
   return response.json();
 }
@@ -65,9 +66,15 @@ async function talk(signal) {
       return;
     }
     if (signal.aborted) return;
-    if (!reply.say) continue;
+    if (!reply.say && !reply.moves?.length) continue;
     setMood(reply.mood);
-    await speak(reply.say);
+    // Moves begin with the first word. Listening waits for both, or Pika would hear its own wheels.
+    let moving = null;
+    const go = () => { moving ??= perform(reply.moves ?? [], signal); };
+    if (reply.say) await speak(reply.say, go);
+    if (signal.aborted) return;
+    go();
+    await moving;
   }
 }
 
@@ -115,14 +122,19 @@ document.addEventListener('visibilitychange', () => {
 });
 
 const prepare = () => { keep(HELLO); keep(LOST); };
+try { $('circle').value = localStorage.getItem('circle') ?? $('circle').value; } catch {}
 $('speaker').value = voice.speaker;
 $('height').value = voice.height * 100;
 $('tempo').value = voice.tempo * 100;
 for (const slider of document.querySelectorAll('input[type=range]')) {
-  const show = () => { slider.nextElementSibling.textContent = slider.value + '%'; };
+  const show = () => { slider.nextElementSibling.textContent = slider.value + (slider.dataset.unit ?? '%'); };
   slider.addEventListener('input', show);
   show();
 }
+$('circle').onchange = () => {
+  try { localStorage.setItem('circle', $('circle').value); } catch {}
+  perform([{ move: 'spin', times: 1 }]);
+};
 for (const id of ['speaker', 'height', 'tempo']) $(id).onchange = async () => {
   chooseVoice({ [id]: id === 'speaker' ? $(id).value : $(id).value / 100 });
   const awake = document.body.dataset.state !== 'off';

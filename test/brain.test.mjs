@@ -11,15 +11,20 @@ import { Claude, parseReply } from '../brain/claude.mjs';
 import { cleanSpeech, steps } from '../brain/ears.mjs';
 import { pikaServer } from '../brain/server.mjs';
 import { speakable, Voice } from '../brain/voice.mjs';
+import { MOVES } from '../brain/claude.mjs';
+import { steps as moveSteps } from '../docs/moves.js';
 import { detector, resample, wav } from '../docs/hearing.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fake = () => new Claude({ command: join(here, 'fake-claude.mjs'), persona: 'тест', cwd: tmpdir() });
 
 test('reads the mood tag', () => {
-  assert.deepEqual(parseReply('[sad] Ой, *беда*'), { say: 'Ой, беда', mood: 'sad' });
-  assert.deepEqual(parseReply('Привет'), { say: 'Привет', mood: 'happy' });
+  assert.deepEqual(parseReply('[sad] Ой, *беда*'), { say: 'Ой, беда', mood: 'sad', moves: [] });
+  assert.deepEqual(parseReply('Привет'), { say: 'Привет', mood: 'happy', moves: [] });
   assert.equal(parseReply('[unknown] Да').say, 'Да');
+  assert.deepEqual(parseReply('[happy] {forward 2, Spin, fly, back 99} Поехали!'), {
+    say: 'Поехали!', mood: 'happy', moves: [{ move: 'forward', times: 2 }, { move: 'spin', times: 1 }, { move: 'back', times: 5 }],
+  });
 });
 
 test('drops what Whisper invents from noise', () => {
@@ -63,6 +68,20 @@ test('hears one phrase and ignores silence and clicks', () => {
   assert.equal(run([0.003, 20]), 'nothing');
   assert.equal(run([0.003, 1], [0.1, 0.15], [0.003, 2]), 'nothing');
   assert.equal(run([0.003, 1], [0.1, 0.6], [0.003, 0.7], [0.1, 0.6], [0.003, 0.7]), 'waiting');
+});
+
+test('every move is known, safe and not too long', () => {
+  for (const move of MOVES) {
+    const list = moveSteps([{ move, times: 5 }], 1300);
+    assert.ok(list.length, move);
+    for (const [l, r, ms] of list) assert.ok(Math.abs(l) <= 45 && Math.abs(r) <= 45 && ms > 0, move);
+  }
+  assert.deepEqual(moveSteps([{ move: 'left', times: 2 }], 1300), [[-40, 40, 650]]);
+  assert.deepEqual(moveSteps([{ move: 'back', times: 5 }], 1300), [[-45, -45, 1800]]);
+  const long = moveSteps(Array(6).fill({ move: 'forward', times: 5 }), 1300);
+  assert.equal(long.reduce((sum, s) => sum + s[2], 0), 12_000);
+  // After a dance Pika looks the same way as before it.
+  assert.ok(Math.abs(moveSteps([{ move: 'dance', times: 1 }], 1300).filter(([l, r]) => l === -r).reduce((sum, [l,, ms]) => sum + l * ms, 0)) < 1e-6);
 });
 
 test('sound file is valid', async () => {
@@ -112,11 +131,12 @@ test('serves the page and the conversation over trusted https', async () => {
   assert.match((await call('GET', '/')).text, /pika\.js/);
   assert.equal((await call('GET', '/..%2fbrain%2fpersona.md')).status, 404);
   assert.equal((await call('GET', '/..%2fbrain%2fserver.mjs')).status, 404);
-  assert.deepEqual(JSON.parse((await call('POST', '/api/talk', 'привет', mine)).text), { heard: 'привет', say: '1: привет, ключ нет', mood: 'curious' });
+  assert.deepEqual(JSON.parse((await call('POST', '/api/talk?wheels', 'привет', mine)).text), { heard: 'привет', say: '1: привет, ключ нет', mood: 'curious', moves: [] });
+  assert.match(JSON.parse((await call('POST', '/api/talk', 'привет', mine)).text).say, /не подключены.*привет/);
   assert.deepEqual(JSON.parse((await call('POST', '/api/talk', '', mine)).text), { heard: '' });
   assert.equal((await call('POST', '/api/talk', 'x', 'https://evil.example')).status, 403);
   assert.equal((await call('POST', '/api/talk', 'x')).status, 403);
-  assert.equal((await call('POST', '/api/talk', 'умри', mine)).status, 502);
+  assert.equal((await call('POST', '/api/talk?wheels', 'умри', mine)).status, 502);
   assert.equal((await call('POST', '/api/voice', '{"text":"да","speaker":"baya"}', mine)).text, 'bayaда');
   assert.equal((await call('POST', '/api/voice', '{"text":"да"}', 'https://evil.example')).status, 403);
   assert.equal((await call('POST', '/api/voice', 'мусор', mine)).status, 400);

@@ -1,7 +1,8 @@
 // Bluetooth link to the micro:bit, and the remote control drawer.
+import { steps } from './moves.js';
 export const $ = id => document.getElementById(id);
 const UART = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
-let device, rx, sending = false, move = null, x = 0, y = 0, touching = false, wasMoving = false;
+let device, rx, sending = false, move = null, x = 0, y = 0, touching = false, wasMoving = false, auto = null;
 const queue = [];
 const say = text => { $('status').textContent = text; };
 
@@ -41,6 +42,7 @@ async function connect() {
   }
 }
 function onLost() {
+  auto = null;
   rx = null; move = null; queue.length = 0;
   $('connect').textContent = 'Подключить колёса';
   say('Колёса отключились');
@@ -78,6 +80,7 @@ function setStick(nx, ny) {
   dispatchEvent(new CustomEvent('look', { detail: { x, y } }));
 }
 function wheels() {
+  if (auto && !x && !y) return auto;
   const k = +$('speed').value;
   const clamp = v => Math.round(Math.max(-1, Math.min(1, v)) * k);
   return [clamp(y + x * 0.7), clamp(y - x * 0.7)];
@@ -93,6 +96,28 @@ const release = () => { touching = false; setStick(0, 0); };
 pad.addEventListener('pointerup', release);
 pad.addEventListener('pointercancel', release);
 
+export const connected = () => Boolean(rx);
+
+// Does a list of moves by itself. Stops at once on a signal, a touch of the stick or a lost link.
+export async function perform(actions, signal) {
+  if (!rx) return;
+  for (const [l, r, ms] of steps(actions, $('circle').value * 1000)) {
+    if (signal?.aborted || !rx || x || y || document.hidden) break;
+    auto = [l, r];
+    move = `M,${l},${r}`;
+    pump();
+    dispatchEvent(new CustomEvent('look', { detail: { x: (l - r) / 80, y: (l + r) / 90 } }));
+    const end = performance.now() + ms;
+    while (performance.now() < end && auto && !signal?.aborted && !x && !y) await new Promise(f => setTimeout(f, Math.min(30, Math.max(0, end - performance.now()))));
+    if (!auto) break;
+  }
+  auto = null;
+  if (x || y) return;
+  move = null;
+  send('S');
+  dispatchEvent(new CustomEvent('look', { detail: { x: 0, y: 0 } }));
+}
+
 let padActive = false;
 setInterval(() => {
   const g = [...(navigator.getGamepads ? navigator.getGamepads() : [])].find(Boolean);
@@ -106,7 +131,7 @@ setInterval(() => {
   if (rx && !moving && wasMoving) { move = null; send('S'); }
   wasMoving = moving;
 }, 120);
-document.addEventListener('visibilitychange', () => { if (document.hidden) release(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { auto = null; release(); } });
 
 for (const [name, color, rgb] of [['Красный', '#e2492f', '255,0,0'], ['Зелёный', '#3fae5a', '0,255,0'], ['Синий', '#3b7de0', '0,0,255'], ['Выключить', '#fff3c4', '0,0,0']]) {
   const b = document.createElement('button');

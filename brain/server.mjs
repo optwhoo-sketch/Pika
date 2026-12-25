@@ -24,7 +24,8 @@ export function handler({ pages, claude, ears, voice }) {
       response.end(JSON.stringify(value));
     };
     try {
-      const path = decodeURIComponent(new URL(request.url, 'https://pika').pathname);
+      const url = new URL(request.url, 'https://pika');
+      const path = decodeURIComponent(url.pathname);
       if (path === '/api/talk' || path === '/api/voice') {
         if (request.method !== 'POST') return send(405, { error: 'method' });
         // Only Pika's own page may talk to the brain, not other sites open in a browser.
@@ -39,8 +40,8 @@ export function handler({ pages, claude, ears, voice }) {
         const heard = await ears.listen(await body(request));
         if (!heard) return send(200, { heard: '' });
         console.log('Друг:', heard);
-        const reply = await claude.ask(heard);
-        console.log(`Пика [${reply.mood}]:`, reply.say);
+        const reply = await claude.ask(url.searchParams.has('wheels') ? heard : `(Колёса сейчас не подключены.) ${heard}`);
+        console.log(`Пика [${reply.mood}]:`, reply.say, ...reply.moves.map(m => `{${m.move} ${m.times}}`));
         return send(200, { heard, ...reply });
       }
       const file = normalize(join(pages, path.endsWith('/') ? path + 'index.html' : path));

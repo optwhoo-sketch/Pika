@@ -5,11 +5,21 @@ import { createInterface } from 'node:readline';
 
 export const MOODS = ['happy', 'sad', 'surprised', 'sleepy', 'love', 'curious', 'grumpy'];
 
+export const MOVES = ['forward', 'back', 'left', 'right', 'spin', 'nod', 'wiggle', 'dance'];
+
+// "{forward 2, spin}" becomes a list of moves; anything unknown is left out.
+export function parseMoves(text) {
+  return [...text.matchAll(/\{([^}]*)\}/g)].flatMap(m => m[1].split(',')).flatMap(part => {
+    const [move, times] = part.trim().toLowerCase().split(/\s+/);
+    return MOVES.includes(move) ? [{ move, times: Math.min(5, Math.max(1, Math.round(Number(times)) || 1)) }] : [];
+  }).slice(0, 8);
+}
+
 export function parseReply(text) {
   const m = /^\s*\[(\w+)\]\s*/.exec(text);
   const mood = m && MOODS.includes(m[1]) ? m[1] : 'happy';
-  const say = (m ? text.slice(m[0].length) : text).replace(/\[\w+\]/g, '').replace(/[*_#`]/g, '').trim();
-  return { say, mood };
+  const say = (m ? text.slice(m[0].length) : text).replace(/\{[^}]*\}|\[\w+\]/g, '').replace(/[*_#`]/g, '').replace(/ {2,}/g, ' ').trim();
+  return { say, mood, moves: parseMoves(text) };
 }
 
 export class Claude {
