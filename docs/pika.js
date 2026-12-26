@@ -13,8 +13,8 @@ const MOUTHS = {
 };
 const TALKING = ['M170 232Q200 242 230 232', 'M168 222Q200 226 232 222Q228 262 200 262Q172 262 168 222Z', 'M176 224Q200 226 224 224Q222 250 200 250Q178 250 176 224Z'];
 
-const HELLO = 'Привет! Я проснулся!', LOST = 'Ой, я потерял свой мозг. Проверьте, пожалуйста, Мак.', WALL = 'Ой, передо мной что-то стоит! Вперёд не проеду.';
-const HUMS = ['Хмм...', 'Так-так...', 'Ну-у...'];
+const HELLO = 'Привет! Я проснулся!', LOST = 'Ой, я потерял свой мозг. Проверьте, пожалуйста, Мак.', NO_WHEELS = 'Ой, я не чувствую колёс! Сейчас попробую их найти.', WALL = 'Ой, передо мной что-то стоит! Вперёд не проеду.';
+const HUMS = ['Хмм...', 'Так-так...'];
 let mood = 'happy', run = null, chatter, saying;
 const state = (name, caption) => { document.body.dataset.state = name; $('caption').textContent = caption; };
 
@@ -270,6 +270,13 @@ $('face').onclick = async () => {
 };
 
 addEventListener('robot', showMood);
+addEventListener('lost', async () => {
+  const mine = run;
+  mine?.wheels?.abort();
+  if (!mine || talking() || mine.thinking || ears()?.busy) return;
+  setMood('sad');
+  await tell(mine, NO_WHEELS);
+});
 addEventListener('look', e => {
   document.querySelectorAll('.pupil').forEach(p => { p.style.transform = e.detail.x || e.detail.y ? `translate(${e.detail.x * 14}px,${-e.detail.y * 20}px)` : ''; });
 });
@@ -279,7 +286,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden && run) { stop(); state('idle', 'Нажми, чтобы поговорить'); }
 });
 
-const prepare = () => { for (const phrase of [HELLO, ...HUMS, WALL, LOST]) keep(phrase); };
+const prepare = () => { for (const phrase of [HELLO, ...HUMS, WALL, NO_WHEELS, LOST]) keep(phrase); };
 try { $('speed').value = localStorage.getItem('speed') ?? $('speed').value; } catch {}
 $('speed').addEventListener('change', () => { try { localStorage.setItem('speed', $('speed').value); } catch {} });
 try { $('circle').value = localStorage.getItem('circle') ?? $('circle').value; } catch {}

@@ -3,9 +3,9 @@ import { follow, working } from './compass.js';
 import { steps } from './moves.js';
 export const $ = id => document.getElementById(id);
 const UART = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
-let device, rx, sending = false, move = null, x = 0, y = 0, touching = false, wasMoving = false, auto = null, ahead = 0, blocks = 0, slowest = 0;
+let device, rx, sending = false, move = null, x = 0, y = 0, touching = false, wasMoving = false, auto = null, ahead = 0, blocks = 0, slowest = 0, wanted = false;
 const WALL = 12; // the robot itself refuses to go closer
-const queue = [];
+const queue = [], heardFrom = new WeakSet();
 const say = text => { $('status').textContent = text; };
 
 async function connect() {
@@ -15,39 +15,61 @@ async function connect() {
   }
   try {
     say('Ищу робота…');
-    device = await navigator.bluetooth.requestDevice({
+    const found = await navigator.bluetooth.requestDevice({
       filters: [{ namePrefix: 'BBC micro:bit' }], optionalServices: [UART]
     });
-    device.addEventListener('gattserverdisconnected', onLost);
-    const server = await device.gatt.connect();
-    const service = await server.getPrimaryService(UART);
-    // Pick by properties: micro:bit swaps the usual UUIDs of the two characteristics.
-    const all = await service.getCharacteristics();
-    const tx = all.find(c => c.properties.notify || c.properties.indicate);
-    rx = all.find(c => c.properties.write || c.properties.writeWithoutResponse);
-    if (!rx || !tx) throw new Error('на микробите другая прошивка');
-    let text = '';
-    tx.addEventListener('characteristicvaluechanged', e => {
-      text += new TextDecoder().decode(e.target.value);
-      const lines = text.split('\n');
-      text = lines.pop();
-      lines.forEach(onLine);
-    });
-    await tx.startNotifications();
-    $('connect').textContent = 'Отключить колёса';
-    say('Колёса подключены');
-    dispatchEvent(new Event('robot'));
+    if (found !== device) found.addEventListener('gattserverdisconnected', onLost);
+    device = found;
+    wanted = true;
+    await link();
   } catch (e) {
-    rx = null;
-    if (device && device.gatt.connected) device.gatt.disconnect();
+    failed();
     say(e.name === 'NotFoundError' ? 'Робот не выбран. Попробуй ещё раз.' : 'Не получилось: ' + e.message);
   }
 }
-function onLost() {
+function failed() {
+  rx = null;
+  if (device?.gatt.connected) device.gatt.disconnect();
+}
+async function link() {
+  const server = await device.gatt.connect();
+  const service = await server.getPrimaryService(UART);
+  // Pick by properties: micro:bit swaps the usual UUIDs of the two characteristics.
+  const all = await service.getCharacteristics();
+  const tx = all.find(c => c.properties.notify || c.properties.indicate);
+  rx = all.find(c => c.properties.write || c.properties.writeWithoutResponse);
+  if (!rx || !tx) throw new Error('на микробите другая прошивка');
+  let text = '';
+  // After a reconnect it may be the same object, and one echo must not count twice.
+  if (!heardFrom.has(tx)) tx.addEventListener('characteristicvaluechanged', e => {
+    text += new TextDecoder().decode(e.target.value);
+    const lines = text.split('\n');
+    text = lines.pop();
+    lines.forEach(onLine);
+  });
+  heardFrom.add(tx);
+  await tx.startNotifications();
+  $('connect').textContent = 'Отключить колёса';
+  say('Колёса подключены');
+  dispatchEvent(new Event('robot'));
+}
+// Weak batteries or distance can break the link; the same robot may be joined again without asking.
+async function onLost() {
+  const was = Boolean(rx);
   auto = null; ahead = blocks = 0;
   rx = null; move = null; queue.length = 0;
   $('connect').textContent = 'Подключить колёса';
   say('Колёса отключились');
+  if (!was || !wanted) return;
+  story.push('link-lost');
+  dispatchEvent(new Event('lost'));
+  for (let i = 0; i < 6 && wanted && !rx; i++) {
+    say('Связь с колёсами пропала, подключаюсь снова…');
+    await pause(1000 + i * 500);
+    if (!wanted || rx) return;
+    try { await link(); story.push('link-back'); return; } catch { failed(); }
+  }
+  if (!rx) say('Связь с колёсами пропала. Проверь батарейки и подключи снова.');
 }
 function onLine(line) {
   const m = /^D,(\d+)/.exec(line);
@@ -166,7 +188,8 @@ export async function perform(actions, signal, onStep = () => {}, timed = false)
       const close = l + r > 0 && ahead > 0 && ahead < 50;
       const ending = turn && degrees >= 90 && degrees - turn.turned() < 40 + turn.speed() * lag;
       if (close) setAuto(slow(l, NEAR_WALL), slow(r, NEAR_WALL));
-      if (ending) setAuto(slow(l, TURN_END), slow(r, TURN_END));
+      else if (ending) setAuto(slow(l, TURN_END), slow(r, TURN_END));
+      else setAuto(l, r);
     };
     while (!enough() && auto && !near() && !signal?.aborted && !x && !y) {
       adjust();
@@ -220,4 +243,8 @@ for (const [name, color, rgb] of [['Красный', '#e2492f', '255,0,0'], ['З
   b.onclick = () => send('F,' + i);
   $('faces').append(b);
 });
-$('connect').onclick = () => device && device.gatt.connected ? device.gatt.disconnect() : connect();
+$('connect').onclick = () => {
+  if (!device?.gatt.connected) return connect();
+  wanted = false;
+  device.gatt.disconnect();
+};
