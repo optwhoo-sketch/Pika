@@ -3,7 +3,7 @@ import { follow, working } from './compass.js';
 import { steps } from './moves.js';
 export const $ = id => document.getElementById(id);
 const UART = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
-let device, rx, sending = false, move = null, x = 0, y = 0, touching = false, wasMoving = false, auto = null, ahead = 0, blocks = 0, slowest = 0, wanted = false;
+let device, rx, sending = false, move = null, x = 0, y = 0, touching = false, wasMoving = false, auto = null, ahead = 0, blocks = 0, lowest = 0, lostNow = false, slowest = 0, wanted = false;
 const WALL = 12; // the robot itself refuses to go closer
 const queue = [], heardFrom = new WeakSet();
 const say = text => { $('status').textContent = text; };
@@ -61,7 +61,7 @@ async function onLost() {
   $('connect').textContent = 'Подключить колёса';
   say('Колёса отключились');
   if (!was || !wanted) return;
-  story.push('link-lost');
+  story.push('link-lost'); lostNow = true;
   dispatchEvent(new Event('lost'));
   for (let i = 0; i < 6 && wanted && !rx; i++) {
     say('Связь с колёсами пропала, подключаюсь снова…');
@@ -75,6 +75,7 @@ function onLine(line) {
   const m = /^D,(\d+)/.exec(line);
   if (!m) return;
   const cm = ahead = +m[1];
+  if (cm) lowest = lowest ? Math.min(lowest, cm) : cm;
   // One odd echo is not a wall; two in a row are.
   blocks = cm > 0 && cm < WALL ? blocks + 1 : 0;
   say(cm === 0 ? 'Впереди свободно' : cm < WALL ? `Датчик видит преграду в ${cm} см, вперёд не поеду` : 'Впереди ' + cm + ' см');
@@ -130,6 +131,8 @@ pad.addEventListener('pointerup', release);
 pad.addEventListener('pointercancel', release);
 
 export const connected = () => Boolean(rx);
+// True once after the link broke.
+export function justLost() { const was = lostNow; lostNow = false; return was; }
 export const distance = () => ahead; // centimetres, 0 when nothing is near
 
 // The robot rolls on a little after the order to stop. How long, it learns from each turn.
@@ -143,11 +146,11 @@ function learn(target, turned, speed) {
 // Spoken moves follow the speed slider unless a speed was asked for. With a phone on top the
 // robot hardly turns at 60, so turns get full power and slow down only at the end.
 const pace = speed => {
-  if (speed === 'fast') return { go: 100, spin: 100 };
+  if (speed === 'fast') return { go: 75, spin: 100 };
   if (speed === 'slow') return { go: 45, spin: 70 };
-  const go = +$('speed').value; return { go: Math.max(60, go), spin: 100 };
+  const go = +$('speed').value; return { go: Math.min(75, Math.max(60, go)), spin: 100 };
 };
-const NEAR_WALL = 45, TURN_END = 60; // slower speeds, to stop in time
+const NEAR_WALL = 50, CLEAR = 80, SOFT = 60, TURN_END = 60; // slower speeds, to stop in time
 function setAuto(l, r) {
   if (auto && auto[0] === l && auto[1] === r) return;
   auto = [l, r];
@@ -174,10 +177,11 @@ export async function perform(actions, signal, onStep = () => {}, timed = false)
     const near = () => l + r > 0 && blocks > 1;
     if (near()) { wall = true; story.push(`${l},${r}:wall`); continue; }
     onStep();
-    auto = null;
-    setAuto(l, r);
+    auto = null; lowest = 0;
+    setAuto(Math.sign(l) * Math.min(Math.abs(l), NEAR_WALL), Math.sign(r) * Math.min(Math.abs(r), NEAR_WALL));
     dispatchEvent(new CustomEvent('look', { detail: { x: Math.sign(l - r), y: Math.sign(l + r) } }));
-    const begin = performance.now(), end = begin + ms;
+    const begin = performance.now();
+    let end = begin + ms, tick = begin;
     let turn = degrees && !timed && working() ? follow() : null, speed = 0;
     const enough = () => {
       const now = performance.now();
@@ -190,17 +194,26 @@ export async function perform(actions, signal, onStep = () => {}, timed = false)
     };
     const slow = (v, top) => Math.sign(v) * Math.min(Math.abs(v), top);
     const adjust = () => {
-      const close = l + r > 0 && ahead > 0 && ahead < 50;
+      // The sensor says 0 both for a free way and when it sees nothing at all, so Pika drives
+      // fast only while it really measures a long free way.
+      const close = l + r > 0 && ahead < CLEAR;
+      // A soft start: a jump to full power can drop the voltage and reset the micro:bit.
+      const early = performance.now() - begin < 250;
       const ending = turn && degrees >= 90 && turn.speed() > 150 && degrees - turn.turned() < 40 + turn.speed() * lag;
       if (close) setAuto(slow(l, NEAR_WALL), slow(r, NEAR_WALL));
+      else if (early) setAuto(slow(l, SOFT), slow(r, SOFT));
       else if (ending) setAuto(slow(l, TURN_END), slow(r, TURN_END));
       else setAuto(l, r);
     };
     while (!enough() && auto && !near() && !signal?.aborted && !x && !y) {
       adjust();
+      // Slower than planned means longer, so a step stays a step.
+      const now = performance.now();
+      if (!degrees && auto) end += (now - tick) * (1 - Math.abs(auto[0] / l));
+      tick = now;
       await pause(turn ? 10 : Math.min(30, Math.max(0, end - performance.now())));
     }
-    story.push(`${l},${r}:${Math.round(performance.now() - begin)}ms${near() ? ':wall' : !auto ? ':lost' : signal?.aborted ? ':stopped' : x || y ? ':stick' : ''}${degrees ? `:${turn ? Math.round(turn.turned()) : working() ? 'still' : 'nogyro'}of${Math.round(degrees)}` : ''}`);
+    story.push(`${l},${r}:${Math.round(performance.now() - begin)}ms${near() ? ':wall' : !auto ? ':lost' : signal?.aborted ? ':stopped' : x || y ? ':stick' : ''}${l + r > 0 ? `:nearest${lowest}` : ''}${degrees ? `:${turn ? Math.round(turn.turned()) : working() ? 'still' : 'nogyro'}of${Math.round(degrees)}` : ''}`);
     if (!auto) { turn?.end(); break; }
     if (turn && degrees >= 90 && !signal?.aborted && !x && !y) {
       auto = [0, 0]; move = null; send('S');

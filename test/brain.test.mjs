@@ -186,6 +186,7 @@ test('serves the page and the conversation over trusted https', async () => {
   assert.deepEqual((await ask({ text: 'привет', wheels: true })).text.trim().split('\n').map(l => JSON.parse(l)), [{ mood: 'curious', moves: [] }, { say: '1: привет, ключ нет' }, { done: true, moves: [] }]);
   assert.match((await ask({ text: 'привет' })).text, /не подключены[^]*привет/);
   assert.match((await ask({ text: 'ой', wheels: true, ahead: 30, cut: true })).text, /до него 30 см[^]*Друг перебил [^]*ой/);
+  assert.match((await ask({ text: 'ой', wheels: true, lost: true })).text, /связь с колёсами оборвалась/);
   assert.equal((await ask({ text: 'x' }, 'https://evil.example')).status, 403);
   assert.equal((await call('POST', '/api/hear', 'x')).status, 403);
   assert.equal((await ask({ text: ' ' })).status, 400);

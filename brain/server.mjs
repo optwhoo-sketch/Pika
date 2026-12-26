@@ -19,8 +19,9 @@ async function body(request) {
 }
 
 // What Pika's body feels, put before the friend's words.
-function feelings({ wheels, ahead, cut }) {
+function feelings({ wheels, ahead, cut, lost }) {
   const all = [];
+  if (lost) all.push('Недавно связь с колёсами оборвалась, может быть прямо на ходу. Где ты остановился и врезался ли, ты не знаешь.');
   if (!wheels) all.push('Колёса сейчас не подключены.');
   if (wheels && ahead > 0 && ahead < 60) all.push(`Спереди препятствие, до него ${Math.round(ahead)} см.`);
   if (cut) all.push('Друг перебил тебя, и ты замолчал на полуслове.');

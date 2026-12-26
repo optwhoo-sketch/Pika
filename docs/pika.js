@@ -1,6 +1,6 @@
 // Pika's face, voice and conversation.
 import { askGyroscope, follow, working } from './compass.js';
-import { $, connected, distance, lastMoves, perform, send } from './robot.js';
+import { $, connected, distance, justLost, lastMoves, perform, send } from './robot.js';
 import { closeEars, ears, openEars, SILENCE, wakeAudio } from './hearing.js';
 import { chooseVoice, hush, keep, prepared, say, speech, talking, voice } from './voice.js';
 import { isEcho, isHum, STOP } from './words.js';
@@ -149,7 +149,7 @@ async function answer(mine, sound) {
     const thought = mine.thought = mine.thinking = new AbortController();
     const humming = STOP.test(heard) || talking() || ears()?.busy ? null : hum(mine);
     const mineStill = () => active(mine) && mine.thought === thought;
-    const body = JSON.stringify({ text: heard, cut, wheels: connected(), ahead: distance(), times: mine.times, moved: lastMoves() });
+    const body = JSON.stringify({ text: heard, cut, wheels: connected(), ahead: distance(), times: mine.times, moved: lastMoves(), lost: justLost() });
     let head = { mood: 'happy', moves: [] }, reply = null, telling = null, finished = false;
     mine.times = null;
     const begin = async () => {
