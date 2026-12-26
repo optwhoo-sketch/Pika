@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline';
 
 export const MOODS = ['happy', 'sad', 'surprised', 'sleepy', 'love', 'curious', 'grumpy'];
 
-export const MOVES = ['forward', 'back', 'left', 'right', 'spin', 'nod', 'wiggle', 'dance'];
+export const MOVES = ['forward', 'back', 'left', 'right', 'spin', 'spinleft', 'nod', 'wiggle', 'dance'];
 
 // "{forward 2, spin}" becomes a list of moves; anything unknown is left out.
 export function parseMoves(text) {

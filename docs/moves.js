@@ -15,6 +15,7 @@ export function steps(actions, circle, pace = () => ({ go: GO, spin: TURN })) {
     left: n => [turn(-1, n / 4)],
     right: n => [turn(1, n / 4)],
     spin: n => [turn(1, n)],
+    spinleft: n => [turn(-1, n)],
     nod: () => [straight(1, 180), straight(-1, 180), straight(1, 180), straight(-1, 180)],
     wiggle: () => [...sway(1 / 10), ...sway(1 / 10)],
     dance: () => [...sway(1 / 8), ...sway(1 / 8), turn(1, 1), straight(1, 300), straight(-1, 300), ...sway(1 / 8), turn(-1, 1), straight(1, 200), straight(-1, 200)],
