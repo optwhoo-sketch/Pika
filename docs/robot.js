@@ -188,8 +188,8 @@ export async function perform(actions, signal, onStep = () => {}, timed = false)
       if (!turn) return now >= end;
       speed = turn.speed();
       if (turn.turned() + speed * lag >= degrees) return true;
-      // Not turning at all: the phone is in someone's hands, or the wheels are stuck.
-      if (now > begin + Math.max(800, ms * 0.6) && turn.turned() < 5) { turn.end(); turn = null; return now >= end; }
+      // Hardly turning: the phone is in someone's hands, or the wheels are stuck.
+      if (now > begin + Math.max(800, ms * 0.6) && turn.turned() < 5 + (now - begin) * 0.012) { turn.end(); turn = null; return now >= end; }
       return now > begin + ms * 6 + 2000; // a weak battery turns slowly, but it does turn
     };
     const slow = (v, top) => Math.sign(v) * Math.min(Math.abs(v), top);

@@ -1,7 +1,8 @@
 import { createServer as createHttps } from 'node:https';
 import { createServer as createHttp } from 'node:http';
 import { Sentences } from './claude.mjs';
-import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { readFile, readdir } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
@@ -26,6 +27,13 @@ function feelings({ wheels, ahead, cut, lost }) {
   if (wheels && ahead > 0 && ahead < 60) all.push(`Спереди препятствие, до него ${Math.round(ahead)} см.`);
   if (cut) all.push('Друг перебил тебя, и ты замолчал на полуслове.');
   return all.length ? `(${all.join(' ')}) ` : '';
+}
+
+// Changes whenever a page file does, so an open page can tell that it is old.
+async function version(pages) {
+  const hash = createHash('sha256');
+  for (const name of (await readdir(pages)).sort()) if (TYPES[extname(name)]) hash.update(name).update(await readFile(join(pages, name)));
+  return hash.digest('hex').slice(0, 12);
 }
 
 export function handler({ pages, claude, ears, voice }) {
@@ -73,6 +81,7 @@ export function handler({ pages, claude, ears, voice }) {
         lines([...sentences.end(), { done: true, moves: reply.moves }]);
         return response.end();
       }
+      if (path === '/api/version') return send(200, { version: await version(pages) });
       const file = normalize(join(pages, path.endsWith('/') ? path + 'index.html' : path));
       if (!file.startsWith(pages + sep) || !TYPES[extname(file)]) return send(404, { error: 'not_found' });
       const content = await readFile(file).catch(() => null);

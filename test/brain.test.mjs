@@ -179,6 +179,7 @@ test('serves the page and the conversation over trusted https', async () => {
   });
   const mine = 'https://pika-test.local:8443';
   assert.match((await call('GET', '/')).text, /pika\.js/);
+  assert.match(JSON.parse((await call('GET', '/api/version')).text).version, /^[0-9a-f]{12}$/);
   assert.equal((await call('GET', '/..%2fbrain%2fpersona.md')).status, 404);
   assert.equal((await call('GET', '/..%2fbrain%2fserver.mjs')).status, 404);
   const ask = async (value, origin = mine) => call('POST', '/api/ask', JSON.stringify(value), origin);

@@ -29,6 +29,7 @@ button:active{transform:scale(.97)}
 @media (prefers-reduced-motion:reduce){.eye{animation:none}}
 
 #open{position:fixed;right:14px;top:max(14px,env(safe-area-inset-top));background:#59461b;color:#ffd84d}
+#fresh{position:fixed;left:14px;top:max(14px,env(safe-area-inset-top));background:#e2492f;color:#fff}
 dialog{border:0;width:100%;max-width:none;height:100%;max-height:none;background:#ffd84d;color:inherit;padding:max(14px,env(safe-area-inset-top)) 16px max(18px,env(safe-area-inset-bottom));overflow:auto}
 dialog[open]{display:grid;gap:14px;align-content:start;justify-items:stretch}
 dialog>*{width:100%;max-width:440px;justify-self:center}

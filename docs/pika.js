@@ -337,3 +337,18 @@ try { $('cut').checked = localStorage.getItem('cut') !== 'no'; } catch {}
 $('cut').onchange = () => { try { localStorage.setItem('cut', $('cut').checked ? 'yes' : 'no'); } catch {} };
 mouth(MOUTHS.sleepy);
 prepare();
+
+// A newer page on the Mac: reload at once if nothing would be lost, otherwise offer a button.
+let mineVersion = null;
+async function checkVersion() {
+  if (document.hidden) return;
+  const now = await fetch('api/version').then(r => r.ok ? r.json() : null).catch(() => null);
+  if (!now?.version) return;
+  mineVersion ??= now.version;
+  if (now.version === mineVersion) return;
+  if (document.body.dataset.state === 'off' && !connected()) location.reload(); else $('fresh').hidden = false;
+}
+$('fresh').onclick = () => location.reload();
+checkVersion();
+setInterval(checkVersion, 20_000);
+document.addEventListener('visibilitychange', checkVersion);
