@@ -84,7 +84,9 @@ function wheels() {
   if (auto && !x && !y) return auto;
   const k = +$('speed').value;
   const clamp = v => Math.round(Math.max(-1, Math.min(1, v)) * k);
-  return [clamp(y + x * 0.7), clamp(y - x * 0.7)];
+  // Turning on the spot gets full speed, a bend while driving is gentler.
+  const bend = x * (1 - 0.3 * Math.abs(y));
+  return [clamp(y + bend), clamp(y - bend)];
 }
 const pad = $('pad');
 const point = e => {
@@ -109,6 +111,15 @@ function learn(target, turned, speed) {
   lag = Math.min(0.5, Math.max(0, lag + (turned - target) / speed * 0.5));
   try { localStorage.setItem('lag', lag.toFixed(3)); } catch {}
 }
+// Spoken moves follow the speed slider, but a turn below 60 is a crawl with a phone on top.
+const pace = () => { const go = +$('speed').value; return { go, spin: Math.max(60, go) }; };
+const NEAR_WALL = 45, TURN_END = 55; // slower speeds, to stop in time
+function setAuto(l, r) {
+  if (auto && auto[0] === l && auto[1] === r) return;
+  auto = [l, r];
+  move = `M,${l},${r}`;
+  pump();
+}
 const pause = ms => new Promise(f => setTimeout(f, ms));
 
 // Does a list of moves by itself. Stops at once on a signal, a touch of the stick or a lost link.
@@ -116,15 +127,14 @@ const pause = ms => new Promise(f => setTimeout(f, ms));
 export async function perform(actions, signal, onStep = () => {}, timed = false) {
   if (!rx) return false;
   let wall = false;
-  for (const [l, r, ms, degrees] of steps(actions, $('circle').value * 1000)) {
+  for (const [l, r, ms, degrees] of steps(actions, $('circle').value * 1000, pace())) {
     if (signal?.aborted || !rx || x || y || document.hidden) break;
     const near = () => l + r > 0 && ahead > 0 && ahead < WALL;
     if (near()) { wall = true; continue; }
     onStep();
-    auto = [l, r];
-    move = `M,${l},${r}`;
-    pump();
-    dispatchEvent(new CustomEvent('look', { detail: { x: (l - r) / 80, y: (l + r) / 90 } }));
+    auto = null;
+    setAuto(l, r);
+    dispatchEvent(new CustomEvent('look', { detail: { x: Math.sign(l - r), y: Math.sign(l + r) } }));
     const begin = performance.now(), end = begin + ms;
     let turn = degrees && !timed && working() ? follow() : null, speed = 0;
     const enough = () => {
@@ -133,10 +143,20 @@ export async function perform(actions, signal, onStep = () => {}, timed = false)
       speed = turn.speed();
       if (turn.turned() + speed * lag >= degrees) return true;
       // Not turning at all: the phone is in someone's hands, or the wheels are stuck.
-      if (now > begin + Math.max(500, ms * 0.6) && turn.turned() < 5) { turn.end(); turn = null; return now >= end; }
-      return now > begin + ms * 3 + 500;
+      if (now > begin + Math.max(800, ms * 0.6) && turn.turned() < 5) { turn.end(); turn = null; return now >= end; }
+      return now > begin + ms * 6 + 2000; // a weak battery turns slowly, but it does turn
     };
-    while (!enough() && auto && !near() && !signal?.aborted && !x && !y) await pause(turn ? 10 : Math.min(30, Math.max(0, end - performance.now())));
+    const slow = (v, top) => Math.sign(v) * Math.min(Math.abs(v), top);
+    const adjust = () => {
+      const close = l + r > 0 && ahead > 0 && ahead < 50;
+      const ending = turn && degrees >= 90 && degrees - turn.turned() < 40 + turn.speed() * lag;
+      if (close) setAuto(slow(l, NEAR_WALL), slow(r, NEAR_WALL));
+      if (ending) setAuto(slow(l, TURN_END), slow(r, TURN_END));
+    };
+    while (!enough() && auto && !near() && !signal?.aborted && !x && !y) {
+      adjust();
+      await pause(turn ? 10 : Math.min(30, Math.max(0, end - performance.now())));
+    }
     if (!auto) { turn?.end(); break; }
     if (turn && degrees >= 90 && !signal?.aborted && !x && !y) {
       auto = [0, 0]; move = null; send('S');

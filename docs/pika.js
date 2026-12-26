@@ -202,6 +202,8 @@ document.addEventListener('visibilitychange', () => {
 });
 
 const prepare = () => { for (const phrase of [HELLO, WALL, LOST]) keep(phrase); };
+try { $('speed').value = localStorage.getItem('speed') ?? $('speed').value; } catch {}
+$('speed').addEventListener('change', () => { try { localStorage.setItem('speed', $('speed').value); } catch {} });
 try { $('circle').value = localStorage.getItem('circle') ?? $('circle').value; } catch {}
 $('speaker').value = voice.speaker;
 $('height').value = voice.height * 100;
