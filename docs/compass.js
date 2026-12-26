@@ -30,15 +30,23 @@ export async function askGyroscope() {
 }
 export const working = () => performance.now() - seenAt < 500;
 
-// Counts degrees turned from now on, in either direction; more than a circle is fine.
-export function follow() {
-  const axis = pointing(last, 'screen').flat < pointing(last, 'top').flat ? 'screen' : 'top';
-  let from = pointing(last, axis).angle, total = 0, time = performance.now(), speed = 0;
+// Degrees turned between two poses, seen from above, by whichever axis is more level.
+export function step(before, now) {
+  const [screen, top] = ['screen', 'top'].map(axis => [pointing(before, axis), pointing(now, axis)]);
+  const steep = pair => Math.max(pair[0].flat, pair[1].flat);
+  const [from, to] = steep(screen) < steep(top) ? screen : top;
+  return between(from.angle, to.angle);
+}
+
+// Counts degrees turned from now on; more than a circle is fine.
+export function follow(changed = () => {}) {
+  let from = last, total = 0, time = performance.now(), speed = 0;
   const watch = e => {
-    const { angle } = pointing(e, axis), now = performance.now(), step = between(from, angle);
-    total += step; from = angle;
-    if (now > time) speed = speed * 0.7 + Math.abs(step) / (now - time) * 300;
+    const now = performance.now(), part = from ? step(from, e) : 0;
+    total += part; from = e;
+    if (now > time) speed = speed * 0.7 + Math.abs(part) / (now - time) * 300;
     time = now;
+    changed(-total); // clockwise is plus
   };
   watchers.add(watch);
   return { turned: () => Math.abs(total), speed: () => speed /* degrees a second */, end: () => watchers.delete(watch) };

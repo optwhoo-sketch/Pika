@@ -1,5 +1,5 @@
 // Pika's face, voice and conversation.
-import { askGyroscope, working } from './compass.js';
+import { askGyroscope, follow, working } from './compass.js';
 import { $, connected, distance, perform, send } from './robot.js';
 import { closeEars, ears, openEars, wakeAudio } from './hearing.js';
 import { chooseVoice, hush, keep, say, talking, voice } from './voice.js';
@@ -214,6 +214,18 @@ for (const slider of document.querySelectorAll('input[type=range]')) {
 $('circle').onchange = () => {
   try { localStorage.setItem('circle', $('circle').value); } catch {}
   perform([{ move: 'spin', times: 1 }], undefined, undefined, true);
+};
+// Shows live how far the phone has turned since the tap. Needs no robot.
+let live = null;
+const angle = (text, words) => { $('angle').textContent = text; $('angle').classList.toggle('words', words); };
+$('gyro').onclick = async () => {
+  if (live) { live.end(); live = null; angle('', false); $('gyro').textContent = 'Показать гироскоп'; return; }
+  const mine = live = follow(degrees => angle((Math.round(degrees) || 0) + '°', false));
+  $('gyro').textContent = 'Скрыть гироскоп';
+  angle('Жду гироскоп…', true);
+  await askGyroscope();
+  await new Promise(r => setTimeout(r, 1000));
+  if (live === mine && !working()) angle('Гироскоп не отвечает: Bluefy не даёт его данные или доступ не разрешён.', true);
 };
 $('check').onclick = async () => {
   await askGyroscope();

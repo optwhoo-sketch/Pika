@@ -14,7 +14,7 @@ import { speakable, Voice } from '../brain/voice.mjs';
 import { MOVES } from '../brain/claude.mjs';
 import { steps as moveSteps } from '../docs/moves.js';
 import { isEcho, STOP } from '../docs/words.js';
-import { between, pointing } from '../docs/compass.js';
+import { between, pointing, step } from '../docs/compass.js';
 import { detector, resample, wav } from '../docs/hearing.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -103,11 +103,10 @@ test('every move is known, safe and not too long', () => {
 
 test('measures a turn however the phone stands', () => {
   for (const [beta, gamma] of [[85, 0], [70, 10], [5, 0], [0, 80]]) {
-    const axis = pointing({ alpha: 0, beta, gamma }, 'screen').flat < pointing({ alpha: 0, beta, gamma }, 'top').flat ? 'screen' : 'top';
-    let from = pointing({ alpha: 350, beta, gamma }, axis).angle, total = 0;
+    let from = { alpha: 350, beta, gamma }, total = 0;
     for (let alpha = 350; alpha <= 350 + 450; alpha += 15) {
-      const { angle } = pointing({ alpha: alpha % 360, beta, gamma }, axis);
-      total += between(from, angle); from = angle;
+      const now = { alpha: alpha % 360, beta, gamma };
+      total += step(from, now); from = now;
     }
     assert.ok(Math.abs(total - 450) < 0.01, `${beta} ${gamma}: ${total}`);
   }
