@@ -140,9 +140,14 @@ function learn(target, turned, speed) {
   lag = Math.min(0.5, Math.max(0, lag + (turned - target) / speed * 0.5));
   try { localStorage.setItem('lag', lag.toFixed(3)); } catch {}
 }
-// Spoken moves follow the speed slider, but a turn below 60 is a crawl with a phone on top.
-const pace = () => { const go = +$('speed').value; return { go: Math.max(45, go), spin: Math.max(60, go) }; };
-const NEAR_WALL = 45, TURN_END = 55; // slower speeds, to stop in time
+// Spoken moves follow the speed slider unless a speed was asked for. With a phone on top the
+// robot hardly turns at 60, so turns get full power and slow down only at the end.
+const pace = speed => {
+  if (speed === 'fast') return { go: 100, spin: 100 };
+  if (speed === 'slow') return { go: 45, spin: 70 };
+  const go = +$('speed').value; return { go: Math.max(60, go), spin: 100 };
+};
+const NEAR_WALL = 45, TURN_END = 60; // slower speeds, to stop in time
 function setAuto(l, r) {
   if (auto && auto[0] === l && auto[1] === r) return;
   auto = [l, r];
@@ -164,7 +169,7 @@ export function lastMoves() {
 export async function perform(actions, signal, onStep = () => {}, timed = false) {
   if (!rx) { story.push('no-wheels'); return false; }
   let wall = false;
-  for (const [l, r, ms, degrees] of steps(actions, $('circle').value * 1000, pace())) {
+  for (const [l, r, ms, degrees] of steps(actions, $('circle').value * 1000, pace)) {
     if (signal?.aborted || !rx || x || y || document.hidden) break;
     const near = () => l + r > 0 && blocks > 1;
     if (near()) { wall = true; story.push(`${l},${r}:wall`); continue; }
@@ -186,7 +191,7 @@ export async function perform(actions, signal, onStep = () => {}, timed = false)
     const slow = (v, top) => Math.sign(v) * Math.min(Math.abs(v), top);
     const adjust = () => {
       const close = l + r > 0 && ahead > 0 && ahead < 50;
-      const ending = turn && degrees >= 90 && degrees - turn.turned() < 40 + turn.speed() * lag;
+      const ending = turn && degrees >= 90 && turn.speed() > 150 && degrees - turn.turned() < 40 + turn.speed() * lag;
       if (close) setAuto(slow(l, NEAR_WALL), slow(r, NEAR_WALL));
       else if (ending) setAuto(slow(l, TURN_END), slow(r, TURN_END));
       else setAuto(l, r);
@@ -195,7 +200,7 @@ export async function perform(actions, signal, onStep = () => {}, timed = false)
       adjust();
       await pause(turn ? 10 : Math.min(30, Math.max(0, end - performance.now())));
     }
-    story.push(`${l},${r}:${Math.round(performance.now() - begin)}ms${near() ? ':wall' : !auto ? ':lost' : signal?.aborted ? ':stopped' : x || y ? ':stick' : ''}`);
+    story.push(`${l},${r}:${Math.round(performance.now() - begin)}ms${near() ? ':wall' : !auto ? ':lost' : signal?.aborted ? ':stopped' : x || y ? ':stick' : ''}${degrees ? `:${turn ? Math.round(turn.turned()) : working() ? 'still' : 'nogyro'}of${Math.round(degrees)}` : ''}`);
     if (!auto) { turn?.end(); break; }
     if (turn && degrees >= 90 && !signal?.aborted && !x && !y) {
       auto = [0, 0]; move = null; send('S');

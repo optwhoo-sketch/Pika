@@ -24,8 +24,8 @@ test('reads the mood tag', () => {
   assert.deepEqual(parseReply('[sad] Ой, *беда*'), { say: 'Ой, беда', mood: 'sad', moves: [] });
   assert.deepEqual(parseReply('Привет'), { say: 'Привет', mood: 'happy', moves: [] });
   assert.equal(parseReply('[unknown] Да').say, 'Да');
-  assert.deepEqual(parseReply('[happy] {forward 2, Spin, fly, back 99} Поехали!'), {
-    say: 'Поехали!', mood: 'happy', moves: [{ move: 'forward', times: 2 }, { move: 'spin', times: 1 }, { move: 'back', times: 30 }],
+  assert.deepEqual(parseReply('[happy] {forward 2, Spin fast, fly, back 99, left 3 slow} Поехали!'), {
+    say: 'Поехали!', mood: 'happy', moves: [{ move: 'forward', times: 2 }, { move: 'spin', times: 1, speed: 'fast' }, { move: 'back', times: 30 }, { move: 'left', times: 3, speed: 'slow' }],
   });
 });
 
@@ -113,7 +113,7 @@ test('every move is known, safe and not too long', () => {
   assert.deepEqual(moveSteps([{ move: 'left', times: 2 }], 1300), [[-40, 40, 650, 180]]);
   assert.deepEqual(moveSteps([{ move: 'back', times: 5 }], 1300), [[-45, -45, 4500]]);
   // Twice the speed takes half the time, so a step stays a step.
-  assert.deepEqual(moveSteps([{ move: 'forward', times: 1 }, { move: 'left', times: 1 }], 1300, { go: 90, spin: 80 }), [[90, 90, 450], [-80, 80, 162.5, 90]]);
+  assert.deepEqual(moveSteps([{ move: 'forward', times: 1 }, { move: 'left', times: 1 }], 1300, () => ({ go: 90, spin: 80 })), [[90, 90, 450], [-80, 80, 162.5, 90]]);
   const long = moveSteps(Array(6).fill({ move: 'forward', times: 30 }), 1300);
   assert.equal(long.reduce((sum, s) => sum + s[2], 0), 60_000);
   // After a dance Pika looks the same way as before it.

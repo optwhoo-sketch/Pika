@@ -10,8 +10,9 @@ export const MOVES = ['forward', 'back', 'left', 'right', 'spin', 'nod', 'wiggle
 // "{forward 2, spin}" becomes a list of moves; anything unknown is left out.
 export function parseMoves(text) {
   return [...text.matchAll(/\{([^}]*)\}/g)].flatMap(m => m[1].split(',')).flatMap(part => {
-    const [move, times] = part.trim().toLowerCase().split(/\s+/);
-    return MOVES.includes(move) ? [{ move, times: Math.min(30, Math.max(1, Math.round(Number(times)) || 1)) }] : [];
+    const [move, ...rest] = part.trim().toLowerCase().split(/\s+/);
+    const times = rest.find(w => /^\d+$/.test(w)), speed = rest.find(w => w === 'fast' || w === 'slow');
+    return MOVES.includes(move) ? [{ move, ...(speed && { speed }), times: Math.min(30, Math.max(1, Math.round(Number(times)) || 1)) }] : [];
   }).slice(0, 8);
 }
 

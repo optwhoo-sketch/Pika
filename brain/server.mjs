@@ -68,7 +68,7 @@ export function handler({ pages, claude, ears, voice }) {
           response.write(all.map(v => JSON.stringify(v) + '\n').join(''));
         };
         const reply = await claude.ask(feelings(ask) + text, piece => lines(sentences.push(piece)));
-        console.log(`Пика [${reply.mood}]:`, reply.say, ...reply.moves.map(m => `{${m.move} ${m.times}}`));
+        console.log(`Пика [${reply.mood}]:`, reply.say, ...reply.moves.map(m => `{${[m.move, m.times, m.speed].filter(Boolean).join(' ')}}`));
         lines([...sentences.end(), { done: true, moves: reply.moves }]);
         return response.end();
       }
