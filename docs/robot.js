@@ -3,7 +3,8 @@ import { follow, working } from './compass.js';
 import { steps } from './moves.js';
 export const $ = id => document.getElementById(id);
 const UART = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
-let device, rx, sending = false, move = null, x = 0, y = 0, touching = false, wasMoving = false, auto = null, ahead = 0;
+let device, rx, sending = false, move = null, x = 0, y = 0, touching = false, wasMoving = false, auto = null, ahead = 0, blocks = 0, slowest = 0;
+const WALL = 12; // the robot itself refuses to go closer
 const queue = [];
 const say = text => { $('status').textContent = text; };
 
@@ -43,7 +44,7 @@ async function connect() {
   }
 }
 function onLost() {
-  auto = null; ahead = 0;
+  auto = null; ahead = blocks = 0;
   rx = null; move = null; queue.length = 0;
   $('connect').textContent = 'Подключить колёса';
   say('Колёса отключились');
@@ -52,7 +53,9 @@ function onLine(line) {
   const m = /^D,(\d+)/.exec(line);
   if (!m) return;
   const cm = ahead = +m[1];
-  say(cm === 0 ? 'Впереди свободно' : cm < 12 ? 'Ой, впереди стена!' : 'Впереди ' + cm + ' см');
+  // One odd echo is not a wall; two in a row are.
+  blocks = cm > 0 && cm < WALL ? blocks + 1 : 0;
+  say(cm === 0 ? 'Впереди свободно' : cm < WALL ? `Датчик видит преграду в ${cm} см, вперёд не поеду` : 'Впереди ' + cm + ' см');
 }
 
 // One write at a time. Only the newest move matters, so moves never pile up.
@@ -64,8 +67,11 @@ async function pump() {
       let line = queue.shift();
       if (!line) { line = move; move = null; }
       const data = new TextEncoder().encode(line + '\n');
-      if (rx.properties.write) await (rx.writeValueWithResponse ? rx.writeValueWithResponse(data) : rx.writeValue(data));
-      else await rx.writeValueWithoutResponse(data);
+      const begin = performance.now();
+      const written = rx.properties.write ? (rx.writeValueWithResponse ? rx.writeValueWithResponse(data) : rx.writeValue(data)) : rx.writeValueWithoutResponse(data);
+      // A write that never answers must not silence the wheels for good.
+      await Promise.race([written, new Promise((_, no) => setTimeout(() => no(new Error('робот не отвечает')), 1500))]);
+      slowest = Math.max(slowest, performance.now() - begin);
     }
   } catch (e) { say('Команда не дошла: ' + e.message); }
   sending = false;
@@ -80,10 +86,12 @@ function setStick(nx, ny) {
   $('knob').style.transform = `translate(${x * 88}%,${-y * 88}%)`;
   dispatchEvent(new CustomEvent('look', { detail: { x, y } }));
 }
+const LEAST = 30;
 function wheels() {
   if (auto && !x && !y) return auto;
   const k = +$('speed').value;
-  const clamp = v => Math.round(Math.max(-1, Math.min(1, v)) * k);
+  // Below LEAST the motors hum but don't turn, so a small push already begins there.
+  const clamp = v => Math.abs(v) < 0.05 ? 0 : Math.round(Math.sign(v) * (LEAST + Math.min(1, Math.abs(v)) * (Math.max(k, LEAST) - LEAST)));
   // Turning on the spot gets full speed, a bend while driving is gentler.
   const bend = x * (1 - 0.3 * Math.abs(y));
   return [clamp(y + bend), clamp(y - bend)];
@@ -101,7 +109,6 @@ pad.addEventListener('pointercancel', release);
 
 export const connected = () => Boolean(rx);
 export const distance = () => ahead; // centimetres, 0 when nothing is near
-const WALL = 12; // the robot itself refuses to go closer
 
 // The robot rolls on a little after the order to stop. How long, it learns from each turn.
 let lag = 0.12;
@@ -112,7 +119,7 @@ function learn(target, turned, speed) {
   try { localStorage.setItem('lag', lag.toFixed(3)); } catch {}
 }
 // Spoken moves follow the speed slider, but a turn below 60 is a crawl with a phone on top.
-const pace = () => { const go = +$('speed').value; return { go, spin: Math.max(60, go) }; };
+const pace = () => { const go = +$('speed').value; return { go: Math.max(45, go), spin: Math.max(60, go) }; };
 const NEAR_WALL = 45, TURN_END = 55; // slower speeds, to stop in time
 function setAuto(l, r) {
   if (auto && auto[0] === l && auto[1] === r) return;
@@ -122,15 +129,23 @@ function setAuto(l, r) {
 }
 const pause = ms => new Promise(f => setTimeout(f, ms));
 
+// How the last moves went, for the Mac's log: numbers only.
+let story = [];
+export function lastMoves() {
+  const text = story.length ? `${story.join(' ')} write=${Math.round(slowest)}ms ahead=${ahead}` : '';
+  story = []; slowest = 0;
+  return text;
+}
+
 // Does a list of moves by itself. Stops at once on a signal, a touch of the stick or a lost link.
 // Returns true if a wall cut a drive short.
 export async function perform(actions, signal, onStep = () => {}, timed = false) {
-  if (!rx) return false;
+  if (!rx) { story.push('no-wheels'); return false; }
   let wall = false;
   for (const [l, r, ms, degrees] of steps(actions, $('circle').value * 1000, pace())) {
     if (signal?.aborted || !rx || x || y || document.hidden) break;
-    const near = () => l + r > 0 && ahead > 0 && ahead < WALL;
-    if (near()) { wall = true; continue; }
+    const near = () => l + r > 0 && blocks > 1;
+    if (near()) { wall = true; story.push(`${l},${r}:wall`); continue; }
     onStep();
     auto = null;
     setAuto(l, r);
@@ -157,6 +172,7 @@ export async function perform(actions, signal, onStep = () => {}, timed = false)
       adjust();
       await pause(turn ? 10 : Math.min(30, Math.max(0, end - performance.now())));
     }
+    story.push(`${l},${r}:${Math.round(performance.now() - begin)}ms${near() ? ':wall' : !auto ? ':lost' : signal?.aborted ? ':stopped' : x || y ? ':stick' : ''}`);
     if (!auto) { turn?.end(); break; }
     if (turn && degrees >= 90 && !signal?.aborted && !x && !y) {
       auto = [0, 0]; move = null; send('S');

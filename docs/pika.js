@@ -1,6 +1,6 @@
 // Pika's face, voice and conversation.
 import { askGyroscope, follow, working } from './compass.js';
-import { $, connected, distance, perform, send } from './robot.js';
+import { $, connected, distance, lastMoves, perform, send } from './robot.js';
 import { closeEars, ears, openEars, SILENCE, wakeAudio } from './hearing.js';
 import { chooseVoice, hush, keep, prepared, say, speech, talking, voice } from './voice.js';
 import { isEcho, isHum, STOP } from './words.js';
@@ -13,7 +13,7 @@ const MOUTHS = {
 };
 const TALKING = ['M170 232Q200 242 230 232', 'M168 222Q200 226 232 222Q228 262 200 262Q172 262 168 222Z', 'M176 224Q200 226 224 224Q222 250 200 250Q178 250 176 224Z'];
 
-const HELLO = 'Привет! Я проснулся!', LOST = 'Ой, я потерял свой мозг. Проверьте, пожалуйста, Мак.', WALL = 'Ой, стена! Дальше не проеду.';
+const HELLO = 'Привет! Я проснулся!', LOST = 'Ой, я потерял свой мозг. Проверьте, пожалуйста, Мак.', WALL = 'Ой, передо мной что-то стоит! Вперёд не проеду.';
 const HUMS = ['Хмм...', 'Так-так...', 'Ну-у...'];
 let mood = 'happy', run = null, chatter, saying;
 const state = (name, caption) => { document.body.dataset.state = name; $('caption').textContent = caption; };
@@ -149,7 +149,7 @@ async function answer(mine, sound) {
     const thought = mine.thought = mine.thinking = new AbortController();
     const humming = STOP.test(heard) || talking() || ears()?.busy ? null : hum(mine);
     const mineStill = () => active(mine) && mine.thought === thought;
-    const body = JSON.stringify({ text: heard, cut, wheels: connected(), ahead: distance(), times: mine.times });
+    const body = JSON.stringify({ text: heard, cut, wheels: connected(), ahead: distance(), times: mine.times, moved: lastMoves() });
     let head = { mood: 'happy', moves: [] }, reply = null, telling = null, finished = false;
     mine.times = null;
     const begin = async () => {
@@ -222,7 +222,10 @@ async function drive(mine, moves) {
   mine.signal.addEventListener('abort', () => wheels.abort(), { once: true });
   const wall = await perform(moves, wheels.signal, () => ears()?.disturb?.());
   if (mine.wheels === wheels) mine.wheels = null;
-  if (wall && active(mine) && !talking() && !mine.thinking && !ears()?.busy) { setMood('surprised'); await tell(mine, WALL); }
+  if (!wall || !active(mine)) return;
+  // Wait for the end of the sentence, so the reason for standing still is always said.
+  while (active(mine) && talking()) await new Promise(r => setTimeout(r, 100));
+  if (active(mine) && !mine.wheels && !mine.thinking && !ears()?.busy) { setMood('surprised'); await tell(mine, WALL); }
 }
 
 function newRun() {

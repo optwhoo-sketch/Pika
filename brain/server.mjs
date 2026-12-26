@@ -57,6 +57,8 @@ export function handler({ pages, claude, ears, voice }) {
         const text = ask.text.slice(0, 1000);
         const times = Array.isArray(ask.times) ? ask.times.slice(0, 3).map(Number) : [];
         if (times.length === 3 && times.every(Number.isFinite)) console.log(`Прошлый ответ, секунды от конца слов: понял ${times[0]}, придумал ${times[1]}, заговорил ${times[2]}`);
+        const moved = String(ask.moved ?? '').replace(/[^\w.,:= -]/g, '').slice(0, 300);
+        if (moved) console.log('Колёса:', moved);
         console.log('Друг:', text);
         // One JSON line each: the mood and moves, then every sentence as soon as it is written.
         const sentences = new Sentences();
