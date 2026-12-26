@@ -1,4 +1,5 @@
 // Bluetooth link to the micro:bit, and the remote control drawer.
+import { follow, working } from './compass.js';
 import { steps } from './moves.js';
 export const $ = id => document.getElementById(id);
 const UART = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
@@ -100,12 +101,22 @@ export const connected = () => Boolean(rx);
 export const distance = () => ahead; // centimetres, 0 when nothing is near
 const WALL = 12; // the robot itself refuses to go closer
 
+// The robot rolls on a little after the order to stop. How long, it learns from each turn.
+let lag = 0.12;
+try { lag = Number(localStorage.getItem('lag')) || lag; } catch {}
+function learn(target, turned, speed) {
+  if (speed < 30) return;
+  lag = Math.min(0.5, Math.max(0, lag + (turned - target) / speed * 0.5));
+  try { localStorage.setItem('lag', lag.toFixed(3)); } catch {}
+}
+const pause = ms => new Promise(f => setTimeout(f, ms));
+
 // Does a list of moves by itself. Stops at once on a signal, a touch of the stick or a lost link.
 // Returns true if a wall cut a drive short.
-export async function perform(actions, signal, onStep = () => {}) {
+export async function perform(actions, signal, onStep = () => {}, timed = false) {
   if (!rx) return false;
   let wall = false;
-  for (const [l, r, ms] of steps(actions, $('circle').value * 1000)) {
+  for (const [l, r, ms, degrees] of steps(actions, $('circle').value * 1000)) {
     if (signal?.aborted || !rx || x || y || document.hidden) break;
     const near = () => l + r > 0 && ahead > 0 && ahead < WALL;
     if (near()) { wall = true; continue; }
@@ -114,9 +125,27 @@ export async function perform(actions, signal, onStep = () => {}) {
     move = `M,${l},${r}`;
     pump();
     dispatchEvent(new CustomEvent('look', { detail: { x: (l - r) / 80, y: (l + r) / 90 } }));
-    const end = performance.now() + ms;
-    while (performance.now() < end && auto && !near() && !signal?.aborted && !x && !y) await new Promise(f => setTimeout(f, Math.min(30, Math.max(0, end - performance.now()))));
-    if (!auto) break;
+    const begin = performance.now(), end = begin + ms;
+    let turn = degrees && !timed && working() ? follow() : null, speed = 0;
+    const enough = () => {
+      const now = performance.now();
+      if (!turn) return now >= end;
+      speed = turn.speed();
+      if (turn.turned() + speed * lag >= degrees) return true;
+      // Not turning at all: the phone is in someone's hands, or the wheels are stuck.
+      if (now > begin + Math.max(500, ms * 0.6) && turn.turned() < 5) { turn.end(); turn = null; return now >= end; }
+      return now > begin + ms * 3 + 500;
+    };
+    while (!enough() && auto && !near() && !signal?.aborted && !x && !y) await pause(turn ? 10 : Math.min(30, Math.max(0, end - performance.now())));
+    if (!auto) { turn?.end(); break; }
+    if (turn && degrees >= 90 && !signal?.aborted && !x && !y) {
+      auto = [0, 0]; move = null; send('S');
+      await pause(350);
+      learn(degrees, turn.turned(), speed);
+      dispatchEvent(new CustomEvent('turned', { detail: { asked: degrees, turned: Math.round(turn.turned()) } }));
+      if (!auto) { turn.end(); break; }
+    } else if (degrees >= 90) dispatchEvent(new CustomEvent('turned', { detail: { asked: degrees, turned: null } }));
+    turn?.end();
     if (near() && performance.now() < end) wall = true;
   }
   auto = null;

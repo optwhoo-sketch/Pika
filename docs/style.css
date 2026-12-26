@@ -34,6 +34,7 @@ dialog[open]{display:grid;gap:14px;align-content:start;justify-items:stretch}
 dialog>*{width:100%;max-width:440px;justify-self:center}
 #connect{background:#33260a;color:#ffd84d;font-size:20px;min-height:62px}
 #status{text-align:center;min-height:1.35em;margin:0}
+#turned{text-align:center;margin:0}#turned:empty{display:none}
 #pad{position:relative;touch-action:none;max-width:290px;aspect-ratio:1;border-radius:50%;background:#f3b91f}
 #knob{position:absolute;left:50%;top:50%;width:36%;height:36%;margin:-18% 0 0 -18%;border-radius:50%;background:#e2492f;pointer-events:none}
 .row{display:flex;gap:10px}.row button{flex:1;padding:8px 4px}

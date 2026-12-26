@@ -1,4 +1,5 @@
 // Pika's face, voice and conversation.
+import { askGyroscope, working } from './compass.js';
 import { $, connected, distance, perform, send } from './robot.js';
 import { closeEars, ears, openEars, wakeAudio } from './hearing.js';
 import { chooseVoice, hush, keep, say, talking, voice } from './voice.js';
@@ -174,7 +175,10 @@ $('face').onclick = async () => {
   wakeAudio();
   navigator.wakeLock?.request('screen').catch(() => {});
   // The question about the microphone comes first, so it doesn't cut into the greeting.
-  if (sleeping) $('caption').textContent = 'Разреши микрофон, и я проснусь';
+  if (sleeping) $('caption').textContent = 'Разреши движение и микрофон, и я проснусь';
+  // Turns are exact when the phone lets the page read its gyroscope.
+  await askGyroscope();
+  if (!active(mine)) return;
   try { await hearing(mine); } catch {
     if (!active(mine)) return;
     stop();
@@ -209,8 +213,18 @@ for (const slider of document.querySelectorAll('input[type=range]')) {
 }
 $('circle').onchange = () => {
   try { localStorage.setItem('circle', $('circle').value); } catch {}
+  perform([{ move: 'spin', times: 1 }], undefined, undefined, true);
+};
+$('check').onclick = async () => {
+  await askGyroscope();
+  await new Promise(r => setTimeout(r, 300)); // the first reading comes a moment later
+  if (!connected()) { $('turned').textContent = working() ? 'Гироскоп работает. Теперь подключи колёса.' : 'Гироскоп не отвечает, повороты будут по времени.'; return; }
   perform([{ move: 'spin', times: 1 }]);
 };
+addEventListener('turned', e => {
+  const { asked, turned } = e.detail;
+  $('turned').textContent = turned === null ? (working() ? 'Гироскоп есть, но телефон не поворачивался. Он закреплён на роботе?' : 'Повернулся по времени, без гироскопа') : `Гироскоп: просили ${asked}°, вышло ${turned}°`;
+});
 for (const id of ['speaker', 'height', 'tempo']) $(id).onchange = async () => {
   chooseVoice({ [id]: id === 'speaker' ? $(id).value : $(id).value / 100 });
   const awake = document.body.dataset.state !== 'off';

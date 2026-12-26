@@ -14,6 +14,7 @@ import { speakable, Voice } from '../brain/voice.mjs';
 import { MOVES } from '../brain/claude.mjs';
 import { steps as moveSteps } from '../docs/moves.js';
 import { isEcho, STOP } from '../docs/words.js';
+import { between, pointing } from '../docs/compass.js';
 import { detector, resample, wav } from '../docs/hearing.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -92,12 +93,27 @@ test('every move is known, safe and not too long', () => {
     assert.ok(list.length, move);
     for (const [l, r, ms] of list) assert.ok(Math.abs(l) <= 45 && Math.abs(r) <= 45 && ms > 0, move);
   }
-  assert.deepEqual(moveSteps([{ move: 'left', times: 2 }], 1300), [[-40, 40, 650]]);
+  assert.deepEqual(moveSteps([{ move: 'left', times: 2 }], 1300), [[-40, 40, 650, 180]]);
   assert.deepEqual(moveSteps([{ move: 'back', times: 5 }], 1300), [[-45, -45, 4500]]);
   const long = moveSteps(Array(6).fill({ move: 'forward', times: 30 }), 1300);
   assert.equal(long.reduce((sum, s) => sum + s[2], 0), 60_000);
   // After a dance Pika looks the same way as before it.
   assert.ok(Math.abs(moveSteps([{ move: 'dance', times: 1 }], 1300).filter(([l, r]) => l === -r).reduce((sum, [l,, ms]) => sum + l * ms, 0)) < 1e-6);
+});
+
+test('measures a turn however the phone stands', () => {
+  for (const [beta, gamma] of [[85, 0], [70, 10], [5, 0], [0, 80]]) {
+    const axis = pointing({ alpha: 0, beta, gamma }, 'screen').flat < pointing({ alpha: 0, beta, gamma }, 'top').flat ? 'screen' : 'top';
+    let from = pointing({ alpha: 350, beta, gamma }, axis).angle, total = 0;
+    for (let alpha = 350; alpha <= 350 + 450; alpha += 15) {
+      const { angle } = pointing({ alpha: alpha % 360, beta, gamma }, axis);
+      total += between(from, angle); from = angle;
+    }
+    assert.ok(Math.abs(total - 450) < 0.01, `${beta} ${gamma}: ${total}`);
+  }
+  // Near upright the same pose can be told in two ways; the direction must not jump.
+  const one = pointing({ alpha: 40, beta: 89, gamma: 20 }, 'screen').angle, two = pointing({ alpha: 220, beta: 91, gamma: 200 }, 'screen').angle;
+  assert.ok(Math.abs(between(one, two)) < 0.01);
 });
 
 test('sound file is valid', async () => {

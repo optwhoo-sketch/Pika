@@ -1,9 +1,10 @@
-// What Pika can do on its wheels. Each step is [left, right, milliseconds].
-// The robot has no way to measure a turn, so turns are timed: see «Полный оборот».
+// What Pika can do on its wheels. Each step is [left, right, milliseconds],
+// and a turn also has its degrees. The phone's gyroscope measures them; without it
+// turns are timed, see «Полный оборот».
 const GO = 45, TURN = 40, STEP = 900, LONGEST = 60_000;
 
 export function steps(actions, circle) {
-  const turn = (way, part) => [way * TURN, -way * TURN, circle * part];
+  const turn = (way, part) => [way * TURN, -way * TURN, circle * part, 360 * part];
   const sway = part => [turn(1, part), turn(-1, 2 * part), turn(1, part)];
   const moves = {
     forward: n => [[GO, GO, STEP * n]],
@@ -18,10 +19,10 @@ export function steps(actions, circle) {
   const all = [];
   let left = LONGEST;
   for (const { move, times } of actions) {
-    for (const [l, r, ms] of moves[move]?.(times) ?? []) {
+    for (const [l, r, ms, degrees] of moves[move]?.(times) ?? []) {
       const time = Math.min(ms, left);
       if (time <= 0) return all;
-      all.push([l, r, time]);
+      all.push(degrees ? [l, r, time, degrees] : [l, r, time]);
       left -= time;
     }
   }
