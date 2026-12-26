@@ -2,7 +2,7 @@
 import { steps } from './moves.js';
 export const $ = id => document.getElementById(id);
 const UART = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
-let device, rx, sending = false, move = null, x = 0, y = 0, touching = false, wasMoving = false, auto = null;
+let device, rx, sending = false, move = null, x = 0, y = 0, touching = false, wasMoving = false, auto = null, ahead = 0;
 const queue = [];
 const say = text => { $('status').textContent = text; };
 
@@ -42,7 +42,7 @@ async function connect() {
   }
 }
 function onLost() {
-  auto = null;
+  auto = null; ahead = 0;
   rx = null; move = null; queue.length = 0;
   $('connect').textContent = 'Подключить колёса';
   say('Колёса отключились');
@@ -50,7 +50,7 @@ function onLost() {
 function onLine(line) {
   const m = /^D,(\d+)/.exec(line);
   if (!m) return;
-  const cm = +m[1];
+  const cm = ahead = +m[1];
   say(cm === 0 ? 'Впереди свободно' : cm < 12 ? 'Ой, впереди стена!' : 'Впереди ' + cm + ' см');
 }
 
@@ -97,25 +97,34 @@ pad.addEventListener('pointerup', release);
 pad.addEventListener('pointercancel', release);
 
 export const connected = () => Boolean(rx);
+export const distance = () => ahead; // centimetres, 0 when nothing is near
+const WALL = 12; // the robot itself refuses to go closer
 
 // Does a list of moves by itself. Stops at once on a signal, a touch of the stick or a lost link.
-export async function perform(actions, signal) {
-  if (!rx) return;
+// Returns true if a wall cut a drive short.
+export async function perform(actions, signal, onStep = () => {}) {
+  if (!rx) return false;
+  let wall = false;
   for (const [l, r, ms] of steps(actions, $('circle').value * 1000)) {
     if (signal?.aborted || !rx || x || y || document.hidden) break;
+    const near = () => l + r > 0 && ahead > 0 && ahead < WALL;
+    if (near()) { wall = true; continue; }
+    onStep();
     auto = [l, r];
     move = `M,${l},${r}`;
     pump();
     dispatchEvent(new CustomEvent('look', { detail: { x: (l - r) / 80, y: (l + r) / 90 } }));
     const end = performance.now() + ms;
-    while (performance.now() < end && auto && !signal?.aborted && !x && !y) await new Promise(f => setTimeout(f, Math.min(30, Math.max(0, end - performance.now()))));
+    while (performance.now() < end && auto && !near() && !signal?.aborted && !x && !y) await new Promise(f => setTimeout(f, Math.min(30, Math.max(0, end - performance.now()))));
     if (!auto) break;
+    if (near() && performance.now() < end) wall = true;
   }
   auto = null;
-  if (x || y) return;
+  if (x || y) return false;
   move = null;
   send('S');
   dispatchEvent(new CustomEvent('look', { detail: { x: 0, y: 0 } }));
+  return wall && !signal?.aborted;
 }
 
 let padActive = false;

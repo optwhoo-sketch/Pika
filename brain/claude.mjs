@@ -11,7 +11,7 @@ export const MOVES = ['forward', 'back', 'left', 'right', 'spin', 'nod', 'wiggle
 export function parseMoves(text) {
   return [...text.matchAll(/\{([^}]*)\}/g)].flatMap(m => m[1].split(',')).flatMap(part => {
     const [move, times] = part.trim().toLowerCase().split(/\s+/);
-    return MOVES.includes(move) ? [{ move, times: Math.min(5, Math.max(1, Math.round(Number(times)) || 1)) }] : [];
+    return MOVES.includes(move) ? [{ move, times: Math.min(30, Math.max(1, Math.round(Number(times)) || 1)) }] : [];
   }).slice(0, 8);
 }
 

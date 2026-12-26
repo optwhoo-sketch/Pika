@@ -13,6 +13,7 @@ import { pikaServer } from '../brain/server.mjs';
 import { speakable, Voice } from '../brain/voice.mjs';
 import { MOVES } from '../brain/claude.mjs';
 import { steps as moveSteps } from '../docs/moves.js';
+import { isEcho, STOP } from '../docs/words.js';
 import { detector, resample, wav } from '../docs/hearing.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -23,7 +24,7 @@ test('reads the mood tag', () => {
   assert.deepEqual(parseReply('Привет'), { say: 'Привет', mood: 'happy', moves: [] });
   assert.equal(parseReply('[unknown] Да').say, 'Да');
   assert.deepEqual(parseReply('[happy] {forward 2, Spin, fly, back 99} Поехали!'), {
-    say: 'Поехали!', mood: 'happy', moves: [{ move: 'forward', times: 2 }, { move: 'spin', times: 1 }, { move: 'back', times: 5 }],
+    say: 'Поехали!', mood: 'happy', moves: [{ move: 'forward', times: 2 }, { move: 'spin', times: 1 }, { move: 'back', times: 30 }],
   });
 });
 
@@ -55,19 +56,34 @@ test('a missing Claude Code is an error, not a hang', async () => {
   await assert.rejects(new Claude({ command: '/no/such', persona: '', cwd: tmpdir() }).ask('а'), /ENOENT/);
 });
 
-test('hears one phrase and ignores silence and clicks', () => {
-  const run = (...parts) => {
-    const decide = detector();
-    for (const [level, seconds] of parts) for (let t = 0; t < seconds; t += 0.05) {
-      const s = decide(level, 0.05);
-      if (s === 'done' || s === 'nothing') return s;
-    }
-    return 'waiting';
-  };
-  assert.equal(run([0.003, 1], [0.1, 1], [0.003, 2]), 'done');
-  assert.equal(run([0.003, 20]), 'nothing');
-  assert.equal(run([0.003, 1], [0.1, 0.15], [0.003, 2]), 'nothing');
-  assert.equal(run([0.003, 1], [0.1, 0.6], [0.003, 0.7], [0.1, 0.6], [0.003, 0.7]), 'waiting');
+const listenTo = parts => {
+  const decide = detector(), events = [];
+  for (const [level, seconds, noisy] of parts) for (let t = 0; t < seconds; t += 0.05) {
+    const s = decide(level, 0.05, noisy);
+    if (['start', 'done', 'nothing'].includes(s)) events.push(s);
+  }
+  return events;
+};
+
+test('hears one phrase after another and ignores silence and clicks', () => {
+  assert.deepEqual(listenTo([[0.003, 1], [0.1, 1], [0.003, 2], [0.1, 1], [0.003, 2]]), ['start', 'done', 'start', 'done']);
+  assert.deepEqual(listenTo([[0.003, 20]]), []);
+  assert.deepEqual(listenTo([[0.003, 1], [0.1, 0.15], [0.003, 2]]), ['start', 'nothing']);
+  assert.deepEqual(listenTo([[0.003, 1], [0.1, 0.6], [0.003, 0.5], [0.1, 0.6], [0.003, 0.5]]), ['start']);
+});
+
+test('hears a friend over its own voice and wheels, but not itself', () => {
+  const own = (level, times) => Array.from({ length: times }, (_, i) => [i % 3 ? level : level / 5, 0.1, true]);
+  assert.deepEqual(listenTo([[0.003, 1], ...own(0.05, 60)]), []);
+  assert.deepEqual(listenTo([[0.003, 1], ...own(0.05, 20), [0.2, 0.4, true], [0.2, 0.6], [0.003, 1]]), ['start', 'done']);
+});
+
+test('knows its own words and a call to stop', () => {
+  assert.ok(isEcho('ковёр лес', 'Вот мой ковёр-лес!'));
+  assert.ok(!isEcho('а расскажи про ковёр', 'Вот мой ковёр-лес!'));
+  assert.ok(!isEcho('', 'Привет'));
+  for (const t of ['Стой!', 'Пика, стоп.', 'ну хватит']) assert.match(t, STOP);
+  for (const t of ['Стойка', 'простой', 'расстоянии']) assert.doesNotMatch(t, STOP);
 });
 
 test('every move is known, safe and not too long', () => {
@@ -77,9 +93,9 @@ test('every move is known, safe and not too long', () => {
     for (const [l, r, ms] of list) assert.ok(Math.abs(l) <= 45 && Math.abs(r) <= 45 && ms > 0, move);
   }
   assert.deepEqual(moveSteps([{ move: 'left', times: 2 }], 1300), [[-40, 40, 650]]);
-  assert.deepEqual(moveSteps([{ move: 'back', times: 5 }], 1300), [[-45, -45, 1800]]);
-  const long = moveSteps(Array(6).fill({ move: 'forward', times: 5 }), 1300);
-  assert.equal(long.reduce((sum, s) => sum + s[2], 0), 12_000);
+  assert.deepEqual(moveSteps([{ move: 'back', times: 5 }], 1300), [[-45, -45, 4500]]);
+  const long = moveSteps(Array(6).fill({ move: 'forward', times: 30 }), 1300);
+  assert.equal(long.reduce((sum, s) => sum + s[2], 0), 60_000);
   // After a dance Pika looks the same way as before it.
   assert.ok(Math.abs(moveSteps([{ move: 'dance', times: 1 }], 1300).filter(([l, r]) => l === -r).reduce((sum, [l,, ms]) => sum + l * ms, 0)) < 1e-6);
 });
@@ -131,12 +147,15 @@ test('serves the page and the conversation over trusted https', async () => {
   assert.match((await call('GET', '/')).text, /pika\.js/);
   assert.equal((await call('GET', '/..%2fbrain%2fpersona.md')).status, 404);
   assert.equal((await call('GET', '/..%2fbrain%2fserver.mjs')).status, 404);
-  assert.deepEqual(JSON.parse((await call('POST', '/api/talk?wheels', 'привет', mine)).text), { heard: 'привет', say: '1: привет, ключ нет', mood: 'curious', moves: [] });
-  assert.match(JSON.parse((await call('POST', '/api/talk', 'привет', mine)).text).say, /не подключены.*привет/);
-  assert.deepEqual(JSON.parse((await call('POST', '/api/talk', '', mine)).text), { heard: '' });
-  assert.equal((await call('POST', '/api/talk', 'x', 'https://evil.example')).status, 403);
-  assert.equal((await call('POST', '/api/talk', 'x')).status, 403);
-  assert.equal((await call('POST', '/api/talk?wheels', 'умри', mine)).status, 502);
+  const ask = async (value, origin = mine) => call('POST', '/api/ask', JSON.stringify(value), origin);
+  assert.deepEqual(JSON.parse((await call('POST', '/api/hear', 'привет', mine)).text), { heard: 'привет' });
+  assert.deepEqual(JSON.parse((await ask({ text: 'привет', wheels: true })).text), { say: '1: привет, ключ нет', mood: 'curious', moves: [] });
+  assert.match(JSON.parse((await ask({ text: 'привет' })).text).say, /не подключены.*привет/);
+  assert.match(JSON.parse((await ask({ text: 'ой', wheels: true, ahead: 30, cut: true })).text).say, /до него 30 см. Друг перебил .*ой/);
+  assert.equal((await ask({ text: 'x' }, 'https://evil.example')).status, 403);
+  assert.equal((await call('POST', '/api/hear', 'x')).status, 403);
+  assert.equal((await ask({ text: ' ' })).status, 400);
+  assert.equal((await ask({ text: 'умри', wheels: true })).status, 502);
   assert.equal((await call('POST', '/api/voice', '{"text":"да","speaker":"baya"}', mine)).text, 'bayaда');
   assert.equal((await call('POST', '/api/voice', '{"text":"да"}', 'https://evil.example')).status, 403);
   assert.equal((await call('POST', '/api/voice', 'мусор', mine)).status, 400);

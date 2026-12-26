@@ -1,7 +1,8 @@
 // Pika's face, voice and conversation.
-import { $, connected, perform, send } from './robot.js';
-import { listen, microphone, wakeAudio } from './hearing.js';
-import { chooseVoice, hush, keep, say, voice } from './voice.js';
+import { $, connected, distance, perform, send } from './robot.js';
+import { closeEars, ears, openEars, wakeAudio } from './hearing.js';
+import { chooseVoice, hush, keep, say, talking, voice } from './voice.js';
+import { isEcho, STOP } from './words.js';
 
 const LIGHTS = { happy: '0,120,0', sad: '0,0,90', surprised: '120,90,0', sleepy: '10,0,20', love: '140,0,40', curious: '0,90,120', grumpy: '140,20,0' };
 const MATRIX = { happy: 0, sad: 1, surprised: 2, sleepy: 3, love: 4, curious: 2, grumpy: 1 };
@@ -11,8 +12,8 @@ const MOUTHS = {
 };
 const TALKING = ['M170 232Q200 242 230 232', 'M168 222Q200 226 232 222Q228 262 200 262Q172 262 168 222Z', 'M176 224Q200 226 224 224Q222 250 200 250Q178 250 176 224Z'];
 
-const HELLO = 'Привет! Я проснулся!', LOST = 'Ой, я потерял свой мозг. Проверьте, пожалуйста, Мак.';
-let mood = 'happy', run = null, chatter;
+const HELLO = 'Привет! Я проснулся!', LOST = 'Ой, я потерял свой мозг. Проверьте, пожалуйста, Мак.', WALL = 'Ой, стена! Дальше не проеду.';
+let mood = 'happy', run = null, chatter, speech;
 const state = (name, caption) => { document.body.dataset.state = name; $('caption').textContent = caption; };
 
 function mouth(d) {
@@ -28,87 +29,162 @@ function showMood() {
 function setMood(next) { mood = MOUTHS[next] ? next : 'happy'; showMood(); }
 
 async function speak(text, started) {
+  const mine = speech = {};
   clearInterval(chatter);
   await say(text, () => {
     started?.();
+    ears()?.disturb?.(); // learn how loud this voice is
     state('speaking', text);
     clearInterval(chatter);
     chatter = setInterval(() => mouth(TALKING[Math.floor(Math.random() * TALKING.length)]), 120);
   });
+  if (speech !== mine) return; // already saying something else
   clearInterval(chatter);
   mouth(MOUTHS[mood]);
 }
 
-async function ask(sound, signal) {
-  const response = await fetch('api/talk' + (connected() ? '?wheels' : ''), { method: 'POST', body: sound, signal });
+async function post(path, body, signal) {
+  const response = await fetch(path, { method: 'POST', body, signal });
   if (!response.ok) throw new Error(response.status);
   return response.json();
 }
 
-async function talk(signal) {
-  while (!signal.aborted) {
-    state('listening', 'Слушаю…');
-    let sound;
-    try { sound = await listen(signal); } catch {
-      state('idle', 'Не слышу: разреши микрофон и нажми ещё раз');
-      return;
-    }
-    if (signal.aborted) return;
-    if (!sound) { state('idle', 'Нажми, чтобы поговорить'); return; }
-    state('thinking', 'Думаю…');
+// `run` is one conversation, from a tap to a stop. Pika listens all the way through it,
+// also while talking and driving, so anyone can break in.
+const REST = 45_000; // without a word for this long, Pika stops listening
+const active = r => r === run && !r.signal.aborted;
+const drives = () => Boolean(run?.wheels);
+
+function ready() {
+  state('listening', 'Слушаю…');
+  clearTimeout(run.rest);
+  const mine = run;
+  run.rest = setTimeout(() => {
+    if (!active(mine)) return;
+    if (drives() || talking() || ears()?.busy) return ready();
+    stop();
+    state('idle', 'Нажми, чтобы поговорить');
+  }, REST);
+}
+
+async function hearing(mine) {
+  await openEars({
+    noisy: () => talking() || drives(),
+    start() {
+      if (!active(mine)) return;
+      clearTimeout(mine.rest);
+      const { level, noise } = ears().levels();
+      mine.note = talking() || drives() ? `level=${level.toFixed(3)} noise=${noise.toFixed(3)}` : '';
+      mine.cut = talking();
+      if (mine.cut) mine.left = hush();
+      state('listening', 'Слушаю…');
+    },
+    nothing() { if (active(mine)) goOn(mine); },
+    phrase(sound) { if (active(mine)) answer(mine, sound); },
+  });
+}
+
+// It was only a noise: finish what was being said.
+function goOn(mine) {
+  const { left } = mine;
+  mine.left = '';
+  if (left) return tell(mine, left);
+  if (mine.thinking) state('thinking', 'Думаю…'); else ready();
+}
+
+async function answer(mine, sound) {
+  const { cut, note } = mine;
+  try {
+    const { heard } = await post('api/hear' + (note ? '?note=' + encodeURIComponent(note) : ''), sound, mine.signal);
+    if (!active(mine)) return;
+    if (STOP.test(heard)) mine.wheels?.abort();
+    if (!heard || cut && !STOP.test(heard) && isEcho(heard, mine.said)) { if (!ears()?.busy) goOn(mine); return; }
+    // New words replace whatever Pika was thinking of or going to say.
+    mine.left = '';
+    mine.thinking?.abort();
+    const thought = mine.thinking = new AbortController();
+    if (!ears()?.busy) state('thinking', 'Думаю…');
     let reply;
-    try { reply = await ask(sound, signal); } catch {
-      if (signal.aborted) return;
-      setMood('sad');
-      await speak(LOST);
-      if (signal.aborted) return;
-      state('idle', 'Нажми, чтобы попробовать ещё раз');
-      return;
-    }
-    if (signal.aborted) return;
-    if (!reply.say && !reply.moves?.length) continue;
+    try {
+      reply = await post('api/ask', JSON.stringify({ text: heard, cut, wheels: connected(), ahead: distance() }), thought.signal);
+    } catch (e) { if (thought.signal.aborted) return; throw e; }
+    if (!active(mine) || mine.thinking !== thought) return;
+    mine.thinking = null;
     setMood(reply.mood);
-    // Moves begin with the first word. Listening waits for both, or Pika would hear its own wheels.
-    let moving = null;
-    const go = () => { moving ??= perform(reply.moves ?? [], signal); };
-    if (reply.say) await speak(reply.say, go);
-    if (signal.aborted) return;
-    go();
-    await moving;
+    await tell(mine, reply.say, reply.moves);
+  } catch {
+    if (!active(mine)) return;
+    mine.thinking = null;
+    stop();
+    setMood('sad');
+    await speak(LOST);
+    if (!run) state('idle', 'Нажми, чтобы попробовать ещё раз');
   }
 }
 
+// Says it and does it. The moves begin with the first word.
+async function tell(mine, text, moves = []) {
+  let begun = false;
+  const go = () => { if (!begun && active(mine)) { begun = true; if (moves.length) drive(mine, moves); } };
+  // Someone is speaking right now: keep the words for later.
+  if (text && ears()?.busy) { mine.left = text; go(); return; }
+  if (text) {
+    mine.said = text;
+    if (!$('cut').checked) closeEars();
+    await speak(text, go);
+    if (!active(mine)) return;
+  }
+  go();
+  if (talking() || ears()?.busy || mine.thinking) return;
+  if (!ears()) await hearing(mine);
+  if (active(mine)) ready();
+}
+
+async function drive(mine, moves) {
+  mine.wheels?.abort();
+  const wheels = mine.wheels = new AbortController();
+  mine.signal.addEventListener('abort', () => wheels.abort(), { once: true });
+  const wall = await perform(moves, wheels.signal, () => ears()?.disturb?.());
+  if (mine.wheels === wheels) mine.wheels = null;
+  if (wall && active(mine) && !talking() && !mine.thinking && !ears()?.busy) { setMood('surprised'); await tell(mine, WALL); }
+}
+
+function newRun() {
+  const control = new AbortController();
+  return { signal: control.signal, abort: () => control.abort(), said: '', left: '', cut: false, note: '' };
+}
 function stop() {
-  run?.abort();
+  const old = run;
   run = null;
+  if (old) { clearTimeout(old.rest); old.abort(); old.thinking?.abort(); }
+  closeEars();
   hush();
 }
 
 $('face').onclick = async () => {
-  if (run && !run.signal.aborted && document.body.dataset.state !== 'idle') {
+  if (run) {
     stop();
     state('idle', 'Нажми, чтобы поговорить');
     return;
   }
-  run?.abort();
-  const mine = run = new AbortController();
+  hush();
+  const mine = run = newRun();
   const sleeping = document.body.dataset.state === 'off';
   // iOS keeps the sound off until a tap.
   wakeAudio();
   navigator.wakeLock?.request('screen').catch(() => {});
-  if (sleeping) {
-    // The question about the microphone comes first, so it doesn't cut into the greeting.
-    $('caption').textContent = 'Разреши микрофон, и я проснусь';
-    try { await microphone(); } catch {
-      state('off', 'Без микрофона я не услышу. Нажми и разреши');
-      mine.abort();
-      return;
-    }
-    if (mine.signal.aborted) return;
-    showMood();
-    await speak(HELLO);
+  // The question about the microphone comes first, so it doesn't cut into the greeting.
+  if (sleeping) $('caption').textContent = 'Разреши микрофон, и я проснусь';
+  try { await hearing(mine); } catch {
+    if (!active(mine)) return;
+    stop();
+    state(sleeping ? 'off' : 'idle', 'Без микрофона я не услышу. Нажми и разреши');
+    return;
   }
-  if (!mine.signal.aborted) talk(mine.signal);
+  if (!active(mine)) return;
+  if (!sleeping) return ready();
+  showMood();
+  await tell(mine, HELLO);
 };
 
 addEventListener('robot', showMood);
@@ -121,7 +197,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden && run) { stop(); state('idle', 'Нажми, чтобы поговорить'); }
 });
 
-const prepare = () => { keep(HELLO); keep(LOST); };
+const prepare = () => { for (const phrase of [HELLO, WALL, LOST]) keep(phrase); };
 try { $('circle').value = localStorage.getItem('circle') ?? $('circle').value; } catch {}
 $('speaker').value = voice.speaker;
 $('height').value = voice.height * 100;
@@ -138,11 +214,13 @@ $('circle').onchange = () => {
 for (const id of ['speaker', 'height', 'tempo']) $(id).onchange = async () => {
   chooseVoice({ [id]: id === 'speaker' ? $(id).value : $(id).value / 100 });
   const awake = document.body.dataset.state !== 'off';
-  run?.abort();
+  stop();
   wakeAudio();
   await say('Привет, я Пика! Давай играть в прятки?');
   if (awake) state('idle', 'Нажми, чтобы поговорить');
   prepare();
 };
+try { $('cut').checked = localStorage.getItem('cut') !== 'no'; } catch {}
+$('cut').onchange = () => { try { localStorage.setItem('cut', $('cut').checked ? 'yes' : 'no'); } catch {} };
 mouth(MOUTHS.sleepy);
 prepare();

@@ -2,10 +2,10 @@
 import { audio, voiceMode } from './hearing.js';
 
 const remembered = key => { try { return localStorage.getItem(key); } catch { return null; } };
-export const voice = { speaker: remembered('speaker') ?? 'baya', height: Number(remembered('height')) || 1.3, tempo: Number(remembered('tempo')) || 0.85 };
+export const voice = { speaker: remembered('speaker') ?? 'baya', height: Number(remembered('height')) || 1.3, tempo: Number(remembered('pace')) || 1 };
 export function chooseVoice(change) {
   Object.assign(voice, change);
-  try { for (const key in change) localStorage.setItem(key, change[key]); } catch {}
+  try { for (const key in change) localStorage.setItem(key === 'tempo' ? 'pace' : key, change[key]); } catch {}
 }
 
 // Sentences are made one by one, so the first is heard while the next is prepared.
@@ -38,10 +38,14 @@ export async function keep(text) {
 }
 
 let current = null;
+export const talking = () => Boolean(current);
+// Falls silent at once and returns what was left to say.
 export function hush() {
-  current?.abort();
+  const left = current?.left() ?? '';
+  current?.stop.abort();
   current = null;
   speechSynthesis.cancel();
+  return left;
 }
 
 function play(buffer, signal, started) {
@@ -77,15 +81,18 @@ function plain(text, signal, started) {
 // Resolves when everything is said. `started` is called when the sound begins.
 export async function say(text, started = () => {}) {
   hush();
-  const { signal } = current = new AbortController();
+  const list = parts(text), stop = new AbortController(), { signal } = stop;
+  let i = 0;
+  const mine = current = { stop, left: () => list.slice(i).join(' ') };
   await voiceMode();
-  const list = parts(text);
   const get = i => i < list.length ? sound(list[i]).catch(() => null) : null;
   let next = get(0);
-  for (let i = 0; i < list.length && !signal.aborted; i++) {
+  for (; i < list.length && !signal.aborted; i++) {
     const buffer = await next;
     if (signal.aborted) return;
     next = get(i + 1);
     if (buffer) await play(buffer, signal, started); else await plain(list[i], signal, started);
+    if (signal.aborted) return; // so that `left` still begins with this sentence
   }
+  if (current === mine) current = null;
 }

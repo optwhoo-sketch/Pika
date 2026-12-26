@@ -1,6 +1,6 @@
 // Listens until the speaker stops, and returns the words as a 16 kHz WAV file.
 const RATE = 16000;
-const START_WAIT = 12, END_SILENCE = 1.1, LONGEST = 20, SHORTEST = 0.35; // seconds
+const END_SILENCE = 0.8, LONGEST = 20, SHORTEST = 0.3; // seconds
 
 export function wav(samples) {
   const view = new DataView(new ArrayBuffer(44 + samples.length * 2));
@@ -27,76 +27,102 @@ export function resample(chunks, from) {
   });
 }
 
-// Decides from loudness alone when speech starts and ends.
+// Decides from loudness alone when speech starts and ends. `noisy` means Pika itself
+// is talking or driving: then a voice must rise well above that noise to count.
 export function detector() {
-  let floor = 0.006, voice = 0, silence = 0, waited = 0, total = 0, started = false;
-  return (level, seconds) => {
-    const loud = level > Math.max(0.012, floor * 3);
+  let floor = 0.006, noise = 0, settle = 0, wasNoisy = false, voice = 0, silence = 0, total = 0, started = false;
+  const decide = (level, seconds, noisy = false) => {
+    if (noisy && !wasNoisy) { noise = 0; settle = 0.4; }
+    wasNoisy = noisy;
+    if (settle > 0 && !started) {
+      // Learn how loud Pika is before judging anyone else.
+      settle -= seconds;
+      noise = Math.max(noise, level);
+      voice = 0;
+      return 'waiting';
+    }
+    const loud = level > (noisy ? Math.max(0.03, noise * 1.8) : Math.max(0.012, floor * 3));
     if (!started) {
-      if (!loud) floor = floor * 0.9 + level * 0.1;
-      voice = loud ? voice + seconds : 0;
-      waited += seconds;
-      if (voice >= 0.12) started = true;
-      return started ? 'speech' : waited > START_WAIT ? 'nothing' : 'waiting';
+      if (!loud && noisy) noise = Math.max(level, noise * 0.99);
+      if (!loud && !noisy) floor = floor * 0.9 + level * 0.1;
+      voice = loud ? voice + seconds : Math.max(0, voice - seconds);
+      if (voice < (noisy ? 0.22 : 0.12)) return 'waiting';
+      started = true; silence = total = 0;
+      return 'start';
     }
     total += seconds;
     if (loud) voice += seconds;
     silence = loud ? 0 : silence + seconds;
-    if (silence < END_SILENCE && total < LONGEST) return 'speech';
-    return voice >= SHORTEST ? 'done' : 'nothing';
+    if (silence < END_SILENCE && total < (noisy ? LONGEST / 2 : LONGEST)) return 'speech';
+    const long = voice >= SHORTEST;
+    started = false; voice = 0;
+    return long ? 'done' : 'nothing';
   };
+  // The noise is about to change, for example the wheels turn the other way.
+  decide.disturb = () => { settle = 0.3; noise = 0; };
+  decide.levels = () => ({ floor, noise });
+  return decide;
 }
 
-let context;
+let context, open = null;
 export const audio = () => context ??= new (window.AudioContext || window.webkitAudioContext)();
 export const wakeAudio = () => audio().resume();
 
 // iOS treats web sound as background sound, which silent mode mutes. As 'playback'
-// it is heard anyway, but the microphone needs its own mode.
+// it is heard anyway, but the microphone needs its own mode, where it is heard too.
 const session = type => { try { if (navigator.audioSession) navigator.audioSession.type = type; } catch {} };
 export async function voiceMode() {
-  session('playback');
+  if (!open) session('playback');
   // Waking can hang after a phone call; then the phrase is late, not lost.
   await Promise.race([wakeAudio(), new Promise(r => setTimeout(r, 1000))]);
 }
 
 function openMicrophone() {
   session('play-and-record');
-  return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
-}
-// Asks for the microphone, without listening yet.
-export async function microphone() {
-  (await openMicrophone()).getTracks().forEach(t => t.stop());
+  // Echo cancellation takes Pika's own voice out of what it hears.
+  return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false } });
 }
 
-// Resolves with a WAV blob, or null if nobody spoke or listening was cancelled.
-export async function listen(signal) {
-  const stream = await openMicrophone();
+// Listens until closed. `noisy()` tells whether Pika itself is making noise,
+// `start()` is called when someone begins to speak, `phrase(wav)` when they finish,
+// `nothing()` when it was only a click.
+export async function openEars({ noisy, start, phrase, nothing }) {
+  closeEars();
+  const mine = open = {};
+  let stream;
+  try { stream = await openMicrophone(); } catch (e) { if (open === mine) open = null; throw e; }
   await wakeAudio();
+  if (open !== mine) { stream.getTracks().forEach(t => t.stop()); return; }
   const source = context.createMediaStreamSource(stream);
   const tap = context.createScriptProcessor(2048, 1, 1);
-  try {
-    return await new Promise(resolve => {
-      const decide = detector();
-      const chunks = [];
-      signal?.addEventListener('abort', () => resolve(null), { once: true });
-      if (signal?.aborted) resolve(null);
-      tap.onaudioprocess = e => {
-        const sound = e.inputBuffer.getChannelData(0).slice();
-        const state = decide(Math.hypot(...sound) / Math.sqrt(sound.length), sound.length / context.sampleRate);
-        chunks.push(sound);
-        // Before speech, keep only the last moment, so the first sound isn't cut.
-        if (state === 'waiting' && chunks.length > 10) chunks.shift();
-        if (state === 'nothing') resolve(null);
-        if (state === 'done') resolve(wav(resample(chunks, context.sampleRate)));
-      };
-      source.connect(tap);
-      tap.connect(context.destination);
-    });
-  } finally {
-    // The microphone must be off while Pika speaks, or iOS plays the voice quietly.
+  const decide = detector();
+  let chunks = [], level = 0;
+  mine.busy = false;
+  mine.disturb = decide.disturb;
+  mine.levels = () => ({ ...decide.levels(), level });
+  mine.close = () => {
     tap.onaudioprocess = null;
     source.disconnect(); tap.disconnect();
     stream.getTracks().forEach(t => t.stop());
-  }
+  };
+  tap.onaudioprocess = e => {
+    const sound = e.inputBuffer.getChannelData(0).slice();
+    const now = Math.hypot(...sound) / Math.sqrt(sound.length);
+    const state = decide(now, sound.length / context.sampleRate, noisy());
+    chunks.push(sound);
+    // Before speech, keep only the last moment, so the first sound isn't cut.
+    if (state === 'waiting') { if (chunks.length > 14) chunks.shift(); return; }
+    if (state === 'start') { mine.busy = true; level = now; start(); }
+    level = Math.max(level, now);
+    if (state === 'done' || state === 'nothing') {
+      const said = chunks;
+      chunks = [];
+      mine.busy = false;
+      if (state === 'done') phrase(wav(resample(said, context.sampleRate))); else nothing();
+    }
+  };
+  source.connect(tap);
+  tap.connect(context.destination);
 }
+export function closeEars() { open?.close?.(); open = null; }
+export const ears = () => open;

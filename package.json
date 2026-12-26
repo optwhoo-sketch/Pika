@@ -1,1 +1,1 @@
-{ "name": "pika", "private": true, "type": "module", "scripts": { "start": "node brain/start.mjs", "test": "node --test test/*.test.mjs" } }
+{ "name": "pika", "private": true, "type": "module", "scripts": { "start": "node brain/start.mjs", "test": "node --test --test-timeout=20000 test/*.test.mjs" } }

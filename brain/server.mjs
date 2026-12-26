@@ -17,6 +17,15 @@ async function body(request) {
   return Buffer.concat(parts);
 }
 
+// What Pika's body feels, put before the friend's words.
+function feelings({ wheels, ahead, cut }) {
+  const all = [];
+  if (!wheels) all.push('Колёса сейчас не подключены.');
+  if (wheels && ahead > 0 && ahead < 60) all.push(`Спереди препятствие, до него ${Math.round(ahead)} см.`);
+  if (cut) all.push('Друг перебил тебя, и ты замолчал на полуслове.');
+  return all.length ? `(${all.join(' ')}) ` : '';
+}
+
 export function handler({ pages, claude, ears, voice }) {
   return async (request, response) => {
     const send = (status, value) => {
@@ -26,23 +35,29 @@ export function handler({ pages, claude, ears, voice }) {
     try {
       const url = new URL(request.url, 'https://pika');
       const path = decodeURIComponent(url.pathname);
-      if (path === '/api/talk' || path === '/api/voice') {
+      if (['/api/hear', '/api/ask', '/api/voice'].includes(path)) {
         if (request.method !== 'POST') return send(405, { error: 'method' });
         // Only Pika's own page may talk to the brain, not other sites open in a browser.
         if (request.headers.origin !== `https://${request.headers.host}`) return send(403, { error: 'origin' });
+        if (path === '/api/hear') {
+          const heard = await ears.listen(await body(request));
+          const note = (url.searchParams.get('note') ?? '').replace(/[^\w.,=/ -]/g, '').slice(0, 80);
+          if (note) console.log(`Во время речи или езды (${note}):`, heard || 'не слова');
+          return send(200, { heard });
+        }
+        let ask;
+        try { ask = JSON.parse(await body(request)); } catch (e) { return send(e.status ?? 400, { error: 'json' }); }
         if (path === '/api/voice') {
-          let ask;
-          try { ask = JSON.parse(await body(request)); } catch (e) { return send(e.status ?? 400, { error: 'json' }); }
           const sound = await voice.say(ask?.text, ask?.speaker, ask?.rate);
           response.writeHead(200, { 'content-type': 'audio/wav', 'cache-control': 'no-store' });
           return response.end(sound);
         }
-        const heard = await ears.listen(await body(request));
-        if (!heard) return send(200, { heard: '' });
-        console.log('Друг:', heard);
-        const reply = await claude.ask(url.searchParams.has('wheels') ? heard : `(Колёса сейчас не подключены.) ${heard}`);
+        if (typeof ask?.text !== 'string' || !ask.text.trim()) return send(400, { error: 'text' });
+        const text = ask.text.slice(0, 1000);
+        console.log('Друг:', text);
+        const reply = await claude.ask(feelings(ask) + text);
         console.log(`Пика [${reply.mood}]:`, reply.say, ...reply.moves.map(m => `{${m.move} ${m.times}}`));
-        return send(200, { heard, ...reply });
+        return send(200, reply);
       }
       const file = normalize(join(pages, path.endsWith('/') ? path + 'index.html' : path));
       if (!file.startsWith(pages + sep) || !TYPES[extname(file)]) return send(404, { error: 'not_found' });

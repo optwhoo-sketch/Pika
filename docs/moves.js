@@ -1,13 +1,13 @@
 // What Pika can do on its wheels. Each step is [left, right, milliseconds].
 // The robot has no way to measure a turn, so turns are timed: see «Полный оборот».
-const GO = 45, TURN = 40, STEP = 900, LONGEST = 12_000;
+const GO = 45, TURN = 40, STEP = 900, LONGEST = 60_000;
 
 export function steps(actions, circle) {
   const turn = (way, part) => [way * TURN, -way * TURN, circle * part];
   const sway = part => [turn(1, part), turn(-1, 2 * part), turn(1, part)];
   const moves = {
     forward: n => [[GO, GO, STEP * n]],
-    back: n => [[-GO, -GO, STEP * Math.min(n, 2)]], // it can't see behind
+    back: n => [[-GO, -GO, STEP * n]],
     left: n => [turn(-1, Math.min(n, 4) / 4)],
     right: n => [turn(1, Math.min(n, 4) / 4)],
     spin: n => [turn(1, Math.min(n, 3))],
