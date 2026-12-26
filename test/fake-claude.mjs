@@ -9,5 +9,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (!turn++) out({ type: 'system', subtype: 'init' });
   if (text === 'лимит') return out({ type: 'result', subtype: 'success', is_error: true, result: 'limit reached' });
   out({ type: 'assistant', message: {} });
-  out({ type: 'result', subtype: 'success', is_error: false, result: `[curious] ${turn}: ${text}, ключ ${process.env.ANTHROPIC_API_KEY ?? 'нет'}` });
+  const result = `[curious] ${turn}: ${text}, ключ ${process.env.ANTHROPIC_API_KEY ?? 'нет'}`;
+  for (const piece of result.match(/[^]{1,7}/g)) out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: piece } } });
+  out({ type: 'result', subtype: 'success', is_error: false, result });
 });

@@ -1,5 +1,6 @@
 import { createServer as createHttps } from 'node:https';
 import { createServer as createHttp } from 'node:http';
+import { Sentences } from './claude.mjs';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 
@@ -54,10 +55,20 @@ export function handler({ pages, claude, ears, voice }) {
         }
         if (typeof ask?.text !== 'string' || !ask.text.trim()) return send(400, { error: 'text' });
         const text = ask.text.slice(0, 1000);
+        const times = Array.isArray(ask.times) ? ask.times.slice(0, 3).map(Number) : [];
+        if (times.length === 3 && times.every(Number.isFinite)) console.log(`Прошлый ответ, секунды от конца слов: понял ${times[0]}, придумал ${times[1]}, заговорил ${times[2]}`);
         console.log('Друг:', text);
-        const reply = await claude.ask(feelings(ask) + text);
+        // One JSON line each: the mood and moves, then every sentence as soon as it is written.
+        const sentences = new Sentences();
+        const lines = all => {
+          if (!all.length || response.destroyed) return;
+          if (!response.headersSent) response.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
+          response.write(all.map(v => JSON.stringify(v) + '\n').join(''));
+        };
+        const reply = await claude.ask(feelings(ask) + text, piece => lines(sentences.push(piece)));
         console.log(`Пика [${reply.mood}]:`, reply.say, ...reply.moves.map(m => `{${m.move} ${m.times}}`));
-        return send(200, reply);
+        lines([...sentences.end(), { done: true, moves: reply.moves }]);
+        return response.end();
       }
       const file = normalize(join(pages, path.endsWith('/') ? path + 'index.html' : path));
       if (!file.startsWith(pages + sep) || !TYPES[extname(file)]) return send(404, { error: 'not_found' });
@@ -67,7 +78,8 @@ export function handler({ pages, claude, ears, voice }) {
       response.end(content);
     } catch (e) {
       console.error('Ошибка:', e.message);
-      if (!response.headersSent) send(e.status ?? 502, { error: 'failed' });
+      if (response.headersSent) response.destroy(); // the phone sees that the answer broke off
+      else send(e.status ?? 502, { error: 'failed' });
     }
   };
 }

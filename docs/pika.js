@@ -1,9 +1,9 @@
 // Pika's face, voice and conversation.
 import { askGyroscope, follow, working } from './compass.js';
 import { $, connected, distance, perform, send } from './robot.js';
-import { closeEars, ears, openEars, wakeAudio } from './hearing.js';
-import { chooseVoice, hush, keep, say, talking, voice } from './voice.js';
-import { isEcho, STOP } from './words.js';
+import { closeEars, ears, openEars, SILENCE, wakeAudio } from './hearing.js';
+import { chooseVoice, hush, keep, prepared, say, speech, talking, voice } from './voice.js';
+import { isEcho, isHum, STOP } from './words.js';
 
 const LIGHTS = { happy: '0,120,0', sad: '0,0,90', surprised: '120,90,0', sleepy: '10,0,20', love: '140,0,40', curious: '0,90,120', grumpy: '140,20,0' };
 const MATRIX = { happy: 0, sad: 1, surprised: 2, sleepy: 3, love: 4, curious: 2, grumpy: 1 };
@@ -14,7 +14,8 @@ const MOUTHS = {
 const TALKING = ['M170 232Q200 242 230 232', 'M168 222Q200 226 232 222Q228 262 200 262Q172 262 168 222Z', 'M176 224Q200 226 224 224Q222 250 200 250Q178 250 176 224Z'];
 
 const HELLO = 'Привет! Я проснулся!', LOST = 'Ой, я потерял свой мозг. Проверьте, пожалуйста, Мак.', WALL = 'Ой, стена! Дальше не проеду.';
-let mood = 'happy', run = null, chatter, speech;
+const HUMS = ['Хмм...', 'Так-так...', 'Ну-у...'];
+let mood = 'happy', run = null, chatter, saying;
 const state = (name, caption) => { document.body.dataset.state = name; $('caption').textContent = caption; };
 
 function mouth(d) {
@@ -29,21 +30,36 @@ function showMood() {
 }
 function setMood(next) { mood = MOUTHS[next] ? next : 'happy'; showMood(); }
 
-async function speak(text, started) {
-  const mine = speech = {};
+async function speak(what, started) {
+  const mine = saying = {};
   clearInterval(chatter);
-  await say(text, () => {
+  await say(what, sentence => {
     started?.();
     ears()?.disturb?.(); // learn how loud this voice is
-    state('speaking', text);
+    state('speaking', sentence);
     clearInterval(chatter);
     chatter = setInterval(() => mouth(TALKING[Math.floor(Math.random() * TALKING.length)]), 120);
   });
-  if (speech !== mine) return; // already saying something else
+  if (saying !== mine) return; // already saying something else
   clearInterval(chatter);
   mouth(MOUTHS[mood]);
 }
 
+// Reads the answer line by line while Claude is still writing it.
+async function* lines(path, body, signal) {
+  const response = await fetch(path, { method: 'POST', body, signal });
+  if (!response.ok) throw new Error(response.status);
+  const reader = response.body.getReader(), decoder = new TextDecoder();
+  let text = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    text += decoder.decode(value, { stream: !done });
+    const all = text.split('\n');
+    text = all.pop();
+    for (const line of all) yield JSON.parse(line);
+    if (done) return;
+  }
+}
 async function post(path, body, signal) {
   const response = await fetch(path, { method: 'POST', body, signal });
   if (!response.ok) throw new Error(response.status);
@@ -76,10 +92,19 @@ async function hearing(mine) {
       clearTimeout(mine.rest);
       const { level, noise } = ears().levels();
       mine.note = talking() || drives() ? `level=${level.toFixed(3)} noise=${noise.toFixed(3)}` : '';
-      mine.cut = talking();
-      if (mine.cut) mine.left = hush();
+      mine.cut = talking() && !mine.hum;
+      const left = hush();
+      if (mine.cut) mine.left = left;
       state('listening', 'Слушаю…');
     },
+    // Turn the words into text while still waiting whether there will be more.
+    pause(sound) {
+      if (!active(mine) || mine.early?.waiting) return;
+      const early = mine.early = { waiting: true };
+      early.heard = hear(mine, sound).finally(() => { early.waiting = false; });
+      early.heard.catch(() => {});
+    },
+    resume() { if (mine.early) mine.early.stale = true; },
     nothing() { if (active(mine)) goOn(mine); },
     phrase(sound) { if (active(mine)) answer(mine, sound); },
   });
@@ -88,31 +113,75 @@ async function hearing(mine) {
 // It was only a noise: finish what was being said.
 function goOn(mine) {
   const { left } = mine;
-  mine.left = '';
+  mine.left = null;
   if (left) return tell(mine, left);
   if (mine.thinking) state('thinking', 'Думаю…'); else ready();
 }
 
+const hear = (mine, sound) => post('api/hear' + (mine.note ? '?note=' + encodeURIComponent(mine.note) : ''), sound, mine.signal);
+
+// A short «хм» fills the wait for Claude. Not every time, and never the same twice running.
+async function hum(mine) {
+  const choice = HUMS.filter(h => h !== mine.lastHum && prepared(h));
+  if (!choice.length || Math.random() < 0.3) return;
+  mine.lastHum = choice[Math.floor(Math.random() * choice.length)];
+  const mark = mine.hum = {};
+  await say(mine.lastHum, () => ears()?.disturb?.());
+  if (mine.hum === mark) mine.hum = null;
+}
+
 async function answer(mine, sound) {
-  const { cut, note } = mine;
+  const { cut } = mine, silent = performance.now() - SILENCE * 1000;
+  const since = () => Number(((performance.now() - silent) / 1000).toFixed(2));
+  const early = mine.early && !mine.early.stale ? mine.early : null;
+  mine.early = null;
+  // The face answers at once, before anything is understood.
+  state('thinking', 'Думаю…');
   try {
-    const { heard } = await post('api/hear' + (note ? '?note=' + encodeURIComponent(note) : ''), sound, mine.signal);
+    const { heard } = await (early?.heard ?? hear(mine, sound));
     if (!active(mine)) return;
+    const times = [since()];
     if (STOP.test(heard)) mine.wheels?.abort();
-    if (!heard || cut && !STOP.test(heard) && isEcho(heard, mine.said)) { if (!ears()?.busy) goOn(mine); return; }
+    if (!heard || isHum(heard) || cut && !STOP.test(heard) && isEcho(heard, mine.said?.said() ?? '')) { if (!ears()?.busy) goOn(mine); return; }
     // New words replace whatever Pika was thinking of or going to say.
-    mine.left = '';
-    mine.thinking?.abort();
-    const thought = mine.thinking = new AbortController();
-    if (!ears()?.busy) state('thinking', 'Думаю…');
-    let reply;
+    mine.left = null;
+    mine.thought?.abort();
+    const thought = mine.thought = mine.thinking = new AbortController();
+    const humming = STOP.test(heard) || talking() || ears()?.busy ? null : hum(mine);
+    const mineStill = () => active(mine) && mine.thought === thought;
+    const body = JSON.stringify({ text: heard, cut, wheels: connected(), ahead: distance(), times: mine.times });
+    let head = { mood: 'happy', moves: [] }, reply = null, telling = null, finished = false;
+    mine.times = null;
+    const begin = async () => {
+      times.push(since());
+      await humming;
+      if (!mineStill()) return;
+      mine.thinking = null;
+      setMood(head.mood);
+      await tell(mine, reply, head.moves, () => { mine.times ??= [...times, since()]; });
+    };
     try {
-      reply = await post('api/ask', JSON.stringify({ text: heard, cut, wheels: connected(), ahead: distance() }), thought.signal);
-    } catch (e) { if (thought.signal.aborted) return; throw e; }
-    if (!active(mine) || mine.thinking !== thought) return;
-    mine.thinking = null;
-    setMood(reply.mood);
-    await tell(mine, reply.say, reply.moves);
+      for await (const line of lines('api/ask', body, thought.signal)) {
+        if (!mineStill()) return;
+        if (line.mood) head = line;
+        if (line.say) {
+          if (reply) reply.add(line.say); else { reply = speech(line.say, false); telling = begin(); }
+        }
+        if (line.done) {
+          finished = true;
+          reply?.end();
+          if (!reply) telling = begin();
+          // Moves named only in the middle of the answer.
+          else if (!head.moves.length && line.moves.length) drive(mine, line.moves);
+        }
+      }
+      if (!finished) throw new Error('broken off');
+    } catch (e) {
+      if (thought.signal.aborted) return;
+      // Half an answer is better than none.
+      if (!reply) throw e;
+    } finally { reply?.end(); }
+    await telling;
   } catch {
     if (!active(mine)) return;
     mine.thinking = null;
@@ -124,15 +193,21 @@ async function answer(mine, sound) {
 }
 
 // Says it and does it. The moves begin with the first word.
-async function tell(mine, text, moves = []) {
+async function tell(mine, what, moves = [], begins = () => {}) {
+  const words = typeof what === 'string' ? speech(what) : what;
   let begun = false;
-  const go = () => { if (!begun && active(mine)) { begun = true; if (moves.length) drive(mine, moves); } };
+  const go = () => {
+    if (begun || !active(mine)) return;
+    begun = true;
+    begins();
+    if (moves.length) drive(mine, moves);
+  };
   // Someone is speaking right now: keep the words for later.
-  if (text && ears()?.busy) { mine.left = text; go(); return; }
-  if (text) {
-    mine.said = text;
+  if (words && ears()?.busy) { mine.left = words; go(); return; }
+  if (words) {
+    mine.said = words;
     if (!$('cut').checked) closeEars();
-    await speak(text, go);
+    await speak(words, go);
     if (!active(mine)) return;
   }
   go();
@@ -152,12 +227,12 @@ async function drive(mine, moves) {
 
 function newRun() {
   const control = new AbortController();
-  return { signal: control.signal, abort: () => control.abort(), said: '', left: '', cut: false, note: '' };
+  return { signal: control.signal, abort: () => control.abort(), said: null, left: null, cut: false, note: '' };
 }
 function stop() {
   const old = run;
   run = null;
-  if (old) { clearTimeout(old.rest); old.abort(); old.thinking?.abort(); }
+  if (old) { clearTimeout(old.rest); old.abort(); old.thought?.abort(); }
   closeEars();
   hush();
 }
@@ -201,7 +276,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden && run) { stop(); state('idle', 'Нажми, чтобы поговорить'); }
 });
 
-const prepare = () => { for (const phrase of [HELLO, WALL, LOST]) keep(phrase); };
+const prepare = () => { for (const phrase of [HELLO, ...HUMS, WALL, LOST]) keep(phrase); };
 try { $('speed').value = localStorage.getItem('speed') ?? $('speed').value; } catch {}
 $('speed').addEventListener('change', () => { try { localStorage.setItem('speed', $('speed').value); } catch {} });
 try { $('circle').value = localStorage.getItem('circle') ?? $('circle').value; } catch {}

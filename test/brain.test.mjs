@@ -7,13 +7,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { certificate } from '../brain/certificate.mjs';
-import { Claude, parseReply } from '../brain/claude.mjs';
+import { Claude, parseReply, Sentences } from '../brain/claude.mjs';
 import { cleanSpeech, steps } from '../brain/ears.mjs';
 import { pikaServer } from '../brain/server.mjs';
 import { speakable, Voice } from '../brain/voice.mjs';
 import { MOVES } from '../brain/claude.mjs';
 import { steps as moveSteps } from '../docs/moves.js';
-import { isEcho, STOP } from '../docs/words.js';
+import { isEcho, isHum, STOP } from '../docs/words.js';
 import { between, pointing, step } from '../docs/compass.js';
 import { detector, resample, wav } from '../docs/hearing.js';
 
@@ -27,6 +27,21 @@ test('reads the mood tag', () => {
   assert.deepEqual(parseReply('[happy] {forward 2, Spin, fly, back 99} Поехали!'), {
     say: 'Поехали!', mood: 'happy', moves: [{ move: 'forward', times: 2 }, { move: 'spin', times: 1 }, { move: 'back', times: 30 }],
   });
+});
+
+test('cuts an answer into sentences while it is being written', () => {
+  const cut = (text, size) => {
+    const s = new Sentences(), out = [];
+    for (let i = 0; i < text.length; i += size) out.push(...s.push(text.slice(i, i + size)));
+    return { early: out.length, all: [...out, ...s.end()] };
+  };
+  for (const size of [1, 4, 100]) {
+    const { early, all } = cut('[love] {forward 2} Ой, какой *большой*! А он кусается? {spin} Построим дом', size);
+    assert.deepEqual(all, [{ mood: 'love', moves: [{ move: 'forward', times: 2 }] }, { say: 'Ой, какой большой!' }, { say: 'А он кусается?' }, { say: 'Построим дом' }]);
+    assert.equal(early, 3);
+  }
+  assert.deepEqual(cut('[sad] {nod}', 3).all, [{ mood: 'sad', moves: [{ move: 'nod', times: 1 }] }]);
+  assert.deepEqual(cut('Да', 1).all, [{ mood: 'happy', moves: [] }, { say: 'Да' }]);
 });
 
 test('drops what Whisper invents from noise', () => {
@@ -61,28 +76,30 @@ const listenTo = parts => {
   const decide = detector(), events = [];
   for (const [level, seconds, noisy] of parts) for (let t = 0; t < seconds; t += 0.05) {
     const s = decide(level, 0.05, noisy);
-    if (['start', 'done', 'nothing'].includes(s)) events.push(s);
+    if (s !== 'waiting' && s !== 'speech') events.push(s);
   }
   return events;
 };
 
 test('hears one phrase after another and ignores silence and clicks', () => {
-  assert.deepEqual(listenTo([[0.003, 1], [0.1, 1], [0.003, 2], [0.1, 1], [0.003, 2]]), ['start', 'done', 'start', 'done']);
+  assert.deepEqual(listenTo([[0.003, 1], [0.1, 1], [0.003, 2], [0.1, 1], [0.003, 2]]), ['start', 'pause', 'done', 'start', 'pause', 'done']);
   assert.deepEqual(listenTo([[0.003, 20]]), []);
   assert.deepEqual(listenTo([[0.003, 1], [0.1, 0.15], [0.003, 2]]), ['start', 'nothing']);
-  assert.deepEqual(listenTo([[0.003, 1], [0.1, 0.6], [0.003, 0.5], [0.1, 0.6], [0.003, 0.5]]), ['start']);
+  assert.deepEqual(listenTo([[0.003, 1], [0.1, 0.6], [0.003, 0.5], [0.1, 0.6], [0.003, 0.5]]), ['start', 'pause', 'resume', 'pause']);
 });
 
 test('hears a friend over its own voice and wheels, but not itself', () => {
   const own = (level, times) => Array.from({ length: times }, (_, i) => [i % 3 ? level : level / 5, 0.1, true]);
   assert.deepEqual(listenTo([[0.003, 1], ...own(0.05, 60)]), []);
-  assert.deepEqual(listenTo([[0.003, 1], ...own(0.05, 20), [0.2, 0.4, true], [0.2, 0.6], [0.003, 1]]), ['start', 'done']);
+  assert.deepEqual(listenTo([[0.003, 1], ...own(0.05, 20), [0.2, 0.4, true], [0.2, 0.6], [0.003, 1]]), ['start', 'pause', 'done']);
 });
 
 test('knows its own words and a call to stop', () => {
   assert.ok(isEcho('ковёр лес', 'Вот мой ковёр-лес!'));
   assert.ok(!isEcho('а расскажи про ковёр', 'Вот мой ковёр-лес!'));
   assert.ok(!isEcho('', 'Привет'));
+  for (const t of ['Хм.', 'Так-так...', 'Ммм']) assert.ok(isHum(t));
+  for (const t of ['Ну давай', 'Так себе']) assert.ok(!isHum(t));
   for (const t of ['Стой!', 'Пика, стоп.', 'ну хватит']) assert.match(t, STOP);
   for (const t of ['Стойка', 'простой', 'расстоянии']) assert.doesNotMatch(t, STOP);
 });
@@ -166,9 +183,9 @@ test('serves the page and the conversation over trusted https', async () => {
   assert.equal((await call('GET', '/..%2fbrain%2fserver.mjs')).status, 404);
   const ask = async (value, origin = mine) => call('POST', '/api/ask', JSON.stringify(value), origin);
   assert.deepEqual(JSON.parse((await call('POST', '/api/hear', 'привет', mine)).text), { heard: 'привет' });
-  assert.deepEqual(JSON.parse((await ask({ text: 'привет', wheels: true })).text), { say: '1: привет, ключ нет', mood: 'curious', moves: [] });
-  assert.match(JSON.parse((await ask({ text: 'привет' })).text).say, /не подключены.*привет/);
-  assert.match(JSON.parse((await ask({ text: 'ой', wheels: true, ahead: 30, cut: true })).text).say, /до него 30 см. Друг перебил .*ой/);
+  assert.deepEqual((await ask({ text: 'привет', wheels: true })).text.trim().split('\n').map(l => JSON.parse(l)), [{ mood: 'curious', moves: [] }, { say: '1: привет, ключ нет' }, { done: true, moves: [] }]);
+  assert.match((await ask({ text: 'привет' })).text, /не подключены[^]*привет/);
+  assert.match((await ask({ text: 'ой', wheels: true, ahead: 30, cut: true })).text, /до него 30 см[^]*Друг перебил [^]*ой/);
   assert.equal((await ask({ text: 'x' }, 'https://evil.example')).status, 403);
   assert.equal((await call('POST', '/api/hear', 'x')).status, 403);
   assert.equal((await ask({ text: ' ' })).status, 400);

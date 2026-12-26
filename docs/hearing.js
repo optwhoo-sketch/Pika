@@ -1,6 +1,6 @@
 // Listens until the speaker stops, and returns the words as a 16 kHz WAV file.
 const RATE = 16000;
-const END_SILENCE = 0.8, LONGEST = 20, SHORTEST = 0.3; // seconds
+const PAUSE = 0.3, END_SILENCE = 0.8, LONGEST = 20, SHORTEST = 0.3; // seconds
 
 export function wav(samples) {
   const view = new DataView(new ArrayBuffer(44 + samples.length * 2));
@@ -30,7 +30,7 @@ export function resample(chunks, from) {
 // Decides from loudness alone when speech starts and ends. `noisy` means Pika itself
 // is talking or driving: then a voice must rise well above that noise to count.
 export function detector() {
-  let floor = 0.006, noise = 0, settle = 0, wasNoisy = false, voice = 0, silence = 0, total = 0, started = false;
+  let floor = 0.006, noise = 0, settle = 0, wasNoisy = false, voice = 0, silence = 0, total = 0, started = false, paused = false;
   const decide = (level, seconds, noisy = false) => {
     if (noisy && !wasNoisy) { noise = 0; settle = 0.4; }
     wasNoisy = noisy;
@@ -47,13 +47,18 @@ export function detector() {
       if (!loud && !noisy) floor = floor * 0.9 + level * 0.1;
       voice = loud ? voice + seconds : Math.max(0, voice - seconds);
       if (voice < (noisy ? 0.22 : 0.12)) return 'waiting';
-      started = true; silence = total = 0;
+      started = true; paused = false; silence = total = 0;
       return 'start';
     }
     total += seconds;
     if (loud) voice += seconds;
     silence = loud ? 0 : silence + seconds;
-    if (silence < END_SILENCE && total < (noisy ? LONGEST / 2 : LONGEST)) return 'speech';
+    if (silence < END_SILENCE && total < (noisy ? LONGEST / 2 : LONGEST)) {
+      // Perhaps they have finished: a head start for whoever turns speech into text.
+      if (!paused && silence >= PAUSE && voice >= SHORTEST) { paused = true; return 'pause'; }
+      if (paused && loud) { paused = false; return 'resume'; }
+      return 'speech';
+    }
     const long = voice >= SHORTEST;
     started = false; voice = 0;
     return long ? 'done' : 'nothing';
@@ -85,8 +90,9 @@ function openMicrophone() {
 
 // Listens until closed. `noisy()` tells whether Pika itself is making noise,
 // `start()` is called when someone begins to speak, `phrase(wav)` when they finish,
-// `nothing()` when it was only a click.
-export async function openEars({ noisy, start, phrase, nothing }) {
+// `nothing()` when it was only a click. `pause(wav)` comes earlier than `phrase`, with
+// the same words, and `resume()` takes it back if they go on.
+export async function openEars({ noisy, start, pause, resume, phrase, nothing }) {
   closeEars();
   const mine = open = {};
   let stream;
@@ -114,6 +120,8 @@ export async function openEars({ noisy, start, phrase, nothing }) {
     if (state === 'waiting') { if (chunks.length > 14) chunks.shift(); return; }
     if (state === 'start') { mine.busy = true; level = now; start(); }
     level = Math.max(level, now);
+    if (state === 'pause') pause(wav(resample(chunks, context.sampleRate)));
+    if (state === 'resume') resume();
     if (state === 'done' || state === 'nothing') {
       const said = chunks;
       chunks = [];
@@ -126,3 +134,4 @@ export async function openEars({ noisy, start, phrase, nothing }) {
 }
 export function closeEars() { open?.close?.(); open = null; }
 export const ears = () => open;
+export const SILENCE = END_SILENCE;

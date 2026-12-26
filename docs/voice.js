@@ -37,11 +37,32 @@ export async function keep(text) {
   }
 }
 
+export const prepared = text => parts(text).every(part => kept.has(keyOf(part)));
+
+// Something to say that may still be growing. It remembers how far Pika has got,
+// so an interrupted speech can go on from the same sentence.
+export function speech(text = '', ended = true) {
+  const feed = {
+    list: [], sounds: [], at: 0, ended, wake: () => {},
+    add(more) {
+      feed.list.push(...parts(more));
+      if (feed.at + 1 < feed.list.length) feed.sound(feed.at + 1); // ready before it is needed
+      feed.wake();
+    },
+    end() { feed.ended = true; feed.wake(); },
+    left: () => feed.at < feed.list.length || !feed.ended,
+    said: () => feed.list.slice(0, feed.at + 1).join(' '),
+    sound: i => feed.sounds[i] ??= sound(feed.list[i]).catch(() => null),
+  };
+  feed.add(text);
+  return feed;
+}
+
 let current = null;
 export const talking = () => Boolean(current);
-// Falls silent at once and returns what was left to say.
+// Falls silent at once and returns the unfinished speech, if there is any.
 export function hush() {
-  const left = current?.left() ?? '';
+  const left = current?.feed.left() ? current.feed : null;
   current?.stop.abort();
   current = null;
   speechSynthesis.cancel();
@@ -78,21 +99,25 @@ function plain(text, signal, started) {
   });
 }
 
-// Resolves when everything is said. `started` is called when the sound begins.
-export async function say(text, started = () => {}) {
+// Resolves when everything is said. `started(sentence)` is called when each begins to sound.
+export async function say(what, started = () => {}) {
   hush();
-  const list = parts(text), stop = new AbortController(), { signal } = stop;
-  let i = 0;
-  const mine = current = { stop, left: () => list.slice(i).join(' ') };
+  const feed = typeof what === 'string' ? speech(what) : what, stop = new AbortController(), { signal } = stop;
+  const mine = current = { feed, stop };
   await voiceMode();
-  const get = i => i < list.length ? sound(list[i]).catch(() => null) : null;
-  let next = get(0);
-  for (; i < list.length && !signal.aborted; i++) {
-    const buffer = await next;
+  while (!signal.aborted && feed.left()) {
+    const i = feed.at;
+    if (i >= feed.list.length) { // Claude is still writing the next sentence
+      await new Promise(resolve => { feed.wake = resolve; signal.addEventListener('abort', resolve, { once: true }); });
+      continue;
+    }
+    const buffer = await feed.sound(i);
     if (signal.aborted) return;
-    next = get(i + 1);
-    if (buffer) await play(buffer, signal, started); else await plain(list[i], signal, started);
-    if (signal.aborted) return; // so that `left` still begins with this sentence
+    if (i + 1 < feed.list.length) feed.sound(i + 1);
+    const begin = () => started(feed.list[i]);
+    if (buffer) await play(buffer, signal, begin); else await plain(feed.list[i], signal, begin);
+    if (signal.aborted) return; // `at` stays, so this sentence can be said again
+    feed.at++;
   }
   if (current === mine) current = null;
 }
