@@ -2,17 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { request } from 'node:https';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { certificate } from '../brain/certificate.mjs';
-import { Claude, parseReply, Sentences } from '../brain/claude.mjs';
+import { Claude, parseProgram, parseReply, Sentences } from '../brain/claude.mjs';
 import { cleanSpeech, steps } from '../brain/ears.mjs';
 import { pikaServer } from '../brain/server.mjs';
 import { speakable, Voice } from '../brain/voice.mjs';
 import { MOVES } from '../brain/claude.mjs';
-import { steps as moveSteps } from '../docs/moves.js';
+import { plain, play, steps as moveSteps } from '../docs/moves.js';
 import { isEcho, isHum, STOP } from '../docs/words.js';
 import { between, pointing, step } from '../docs/compass.js';
 import { detector, resample, wav } from '../docs/hearing.js';
@@ -25,8 +26,93 @@ test('reads the mood tag', () => {
   assert.deepEqual(parseReply('Привет'), { say: 'Привет', mood: 'happy', moves: [] });
   assert.equal(parseReply('[unknown] Да').say, 'Да');
   assert.deepEqual(parseReply('[happy] {forward 2, Spin fast, fly, back 99, left 3 slow} Поехали!'), {
-    say: 'Поехали!', mood: 'happy', moves: [{ move: 'forward', times: 2 }, { move: 'spin', times: 1, speed: 'fast' }, { move: 'back', times: 30 }, { move: 'left', times: 3, speed: 'slow' }],
+    say: 'Поехали!', mood: 'happy', program: '{forward 2, Spin fast, fly, back 99, left 3 slow}', moves: [{ move: 'forward', times: 2 }, { move: 'spin', times: 1, speed: 'fast' }, { move: 'back', times: 30 }, { move: 'left', times: 3, speed: 'slow' }],
   });
+});
+
+test('reads a program with loops and choices', () => {
+  const wall = { move: 'forward', times: 1, until: 20 }, right = { move: 'right', times: 1 };
+  const { moves, say, stop } = parseReply('[happy] {forever (forward wall, right 1)} Еду.');
+  assert.deepEqual({ moves, say, stop }, { moves: [{ forever: true, body: [wall, right] }], say: 'Еду.', stop: undefined });
+  assert.deepEqual(parseProgram('repeat 4 (forward wall 50 slow, left 0.5), wait 2, say «Раз, два (три)», nod'), [
+    { repeat: 4, body: [{ move: 'forward', times: 1, until: 50, speed: 'slow' }, { move: 'left', times: 0.5 }] }, { wait: 2 }, { say: 'Раз, два (три)' }, { move: 'nod', times: 1 },
+  ]);
+  assert.deepEqual(parseProgram('if wall (right 1), else (forward 1), either (right 1) or (nod) or (wait 1)'), [
+    { near: 40, then: [right], else: [{ move: 'forward', times: 1 }] }, { either: [[right], [{ move: 'nod', times: 1 }], [{ wait: 1 }]] },
+  ]);
+  // Slips of the pen: no commas, a missing or a spare bracket, an empty loop, unknown words.
+  assert.deepEqual(parseProgram('forever (forward wall, right 1'), [{ forever: true, body: [wall, right] }]);
+  assert.deepEqual(parseProgram('nod), right 1'), [{ move: 'nod', times: 1 }, right]);
+  assert.deepEqual(parseProgram('forever (), fly (right 1), say, ('), [{ repeat: 1, body: [right] }, { repeat: 1, body: [] }]);
+  assert.equal(parseProgram('nod, '.repeat(500)).length, 60);
+  assert.deepEqual([parseReply('[happy] {stop} Стою.').stop, parseReply('[happy] {stop} Стою.').moves], [true, []]);
+  assert.deepEqual(new Sentences().push('[happy] {stop} С'), [{ mood: 'happy', moves: [], stop: true }]);
+});
+
+test('every example for Claude is a program it would really get', async () => {
+  const persona = await readFile(join(here, '..', 'brain', 'persona.md'), 'utf8');
+  const examples = persona.split('\n').filter(l => l.startsWith('- ') && /: \[\w+\] \{/.test(l));
+  assert.ok(examples.length > 10);
+  for (const line of examples) {
+    const { moves, stop, say } = parseReply(line.slice(line.lastIndexOf(': [') + 2));
+    assert.ok((moves.length || stop) && say, line);
+  }
+  // A walk by paper: these must end where they began, or as they look at the start.
+  const walk = async words => {
+    let x = 0, y = 0, angle = 0;
+    const line = examples.find(l => l.includes(words));
+    await play(parseReply(line.slice(line.lastIndexOf(': [') + 2)).moves, {
+      alive: () => true, near: () => false, breathe: async () => {}, wait: async () => {}, say: async () => {},
+      go: async ({ move, times }) => {
+        if (move === 'right' || move === 'left') angle += (move === 'right' ? 1 : -1) * times * Math.PI / 2;
+        else { x += Math.sin(angle) * times; y += Math.cos(angle) * times; }
+      },
+    });
+    return [x, y].map(v => Math.round(v * 10) / 10 + 0);
+  };
+  for (const words of ['Проедь квадрат', 'треугольник', 'вернись на место', 'туда и обратно']) assert.deepEqual(await walk(words), [0, 0], words);
+  assert.deepEqual(await walk('Объедь'), [0, 7]);
+});
+
+test('understands a stop inside, a turn the other way and a second thought', () => {
+  assert.deepEqual(parseProgram('if wall 40 (stop) else (right -1, back -2 slow, right 0)'), [
+    { near: 40, then: [{ stop: true }], else: [{ move: 'left', times: 1 }, { move: 'forward', speed: 'slow', times: 2 }] },
+  ]);
+  assert.deepEqual(parseReply('[happy] {stop, left 1} Да.').moves, [{ move: 'left', times: 1 }]);
+  const { moves, again, say } = parseReply('[happy] {left 1} Еду. Нет, не так. [happy] {right 1} Еду направо.');
+  assert.deepEqual({ moves, again, say }, { moves: [{ move: 'right', times: 1 }], again: true, say: 'Еду. Нет, не так. Еду направо.' });
+  const back = parseReply('[happy] {left 1} Еду. [happy] {stop} Стою.');
+  assert.deepEqual([back.moves, back.stop, back.again], [[], true, true]);
+  assert.deepEqual(parseReply('[happy] {nod} Раз. {spin} Два.').moves.map(m => m.move), ['nod', 'spin']);
+});
+
+test('a loop until the wall ends at once, also in the middle', async () => {
+  const program = parseProgram('until wall 30 (repeat 2 (forward 2, left 1)), nod, forward 1'), did = [];
+  assert.deepEqual(program[0], { untilWall: 30, body: [{ repeat: 2, body: [{ move: 'forward', times: 2 }, { move: 'left', times: 1 }] }] });
+  let drives = 0;
+  const end = await play(program, { alive: () => true, near: () => false, breathe: async () => {}, go: async (n, limit) => { did.push(n.move + (limit ?? '')); if (n.move === 'forward' && ++drives > 2) return 'wall'; } });
+  // The last drive is outside the loop: a wall there does not end the program.
+  assert.deepEqual([did.join(), end], ['forward30,left30,forward30,left30,forward30,nod,forward', true]);
+});
+
+test('runs a program until it is stopped', async () => {
+  const run = async (text, { steps = 100, wall = () => false, random } = {}) => {
+    const did = [];
+    const add = what => { did.push(what); };
+    await play(parseProgram(text), {
+      alive: () => did.length < steps, near: wall, breathe: () => new Promise(setImmediate),
+      go: async n => add(n.move + (n.until ? ' wall' : '')), wait: async s => add(`wait ${s}`), say: async t => add(t),
+    }, random);
+    return did.join();
+  };
+  assert.equal(await run('forever (forward wall, right 1)', { steps: 7 }), 'forward wall,right,forward wall,right,forward wall,right,forward wall');
+  assert.equal(await run('repeat 2 (repeat 2 (nod), say «Бип»), wait 3'), 'nod,nod,Бип,nod,nod,Бип,wait 3');
+  assert.equal(await run('if wall 30 (left 1) else (right 1)', { wall: cm => cm === 30 }), 'left');
+  assert.equal(await run('if wall (left 1), nod'), 'nod');
+  let far = 3;
+  assert.equal(await run('forever (repeat 2 (if wall 40 (stop) else (forward 1))), nod', { wall: () => far-- <= 0 }), 'forward,forward,forward');
+  assert.equal(await run('either (left 1) or (right 1)', { random: () => 0.9 }), 'right');
+  assert.ok(plain(parseProgram('forward 2, nod')) && !plain(parseProgram('forward wall')) && !plain(parseProgram('repeat 2 (nod)')));
 });
 
 test('cuts an answer into sentences while it is being written', () => {
@@ -68,6 +154,29 @@ test('keeps one conversation, in order, without an API key', async () => {
   claude.stop();
 });
 
+test('new words cut off an answer that is still being written', async () => {
+  const claude = fake(), control = new AbortController();
+  const tale = claude.ask('сказка', () => control.abort(), control.signal), next = claude.ask('другое');
+  await assert.rejects(tale, { name: 'AbortError' });
+  // The same process goes on, so the talk is not forgotten.
+  assert.equal((await next).say, '2: другое, ключ нет');
+  await assert.rejects(claude.ask('поздно', undefined, AbortSignal.abort()), { name: 'AbortError' });
+  assert.equal((await claude.ask('ещё')).say, '3: ещё, ключ нет');
+  const early = new AbortController(), dropped = claude.ask('рано', undefined, early.signal);
+  setTimeout(() => early.abort(), 10);
+  await assert.rejects(dropped, { name: 'AbortError' });
+  assert.equal((await claude.ask('потом')).say, '5: потом, ключ нет');
+  claude.stop();
+});
+
+test('after a hang the next words go to a new Claude, not to the dying one', async () => {
+  const claude = new Claude({ command: join(here, 'fake-claude.mjs'), persona: 'тест', cwd: tmpdir(), timeout: 1000 });
+  const stuck = claude.ask('завис'), next = claude.ask('снова');
+  await assert.rejects(stuck, /too long/);
+  assert.equal((await next).say, '1: снова, ключ нет');
+  claude.stop();
+});
+
 test('a missing Claude Code is an error, not a hang', async () => {
   await assert.rejects(new Claude({ command: '/no/such', persona: '', cwd: tmpdir() }).ask('а'), /ENOENT/);
 });
@@ -92,6 +201,14 @@ test('hears a friend over its own voice and wheels, but not itself', () => {
   const own = (level, times) => Array.from({ length: times }, (_, i) => [i % 3 ? level : level / 5, 0.1, true]);
   assert.deepEqual(listenTo([[0.003, 1], ...own(0.05, 60)]), []);
   assert.deepEqual(listenTo([[0.003, 1], ...own(0.05, 20), [0.2, 0.4, true], [0.2, 0.6], [0.003, 1]]), ['start', 'pause', 'done']);
+});
+
+test('hears a friend at the very moment of a turn it knows', () => {
+  const decide = detector(), run = (level, seconds) => { const all = []; for (let t = 0; t < seconds; t += 0.05) all.push(decide(level, 0.05, true)); return all; };
+  run(0.05, 1);
+  for (const kind of ['straight', 'turn', 'straight']) { decide.disturb(kind); assert.ok(!run(0.05, 1).includes('start')); }
+  decide.disturb('turn');
+  assert.ok(run(0.2, 0.4).includes('start'));
 });
 
 test('knows its own words and a call to stop', () => {
@@ -188,6 +305,7 @@ test('serves the page and the conversation over trusted https', async () => {
   assert.match((await ask({ text: 'привет' })).text, /не подключены[^]*привет/);
   assert.match((await ask({ text: 'ой', wheels: true, ahead: 30, cut: true })).text, /до него 30 см[^]*Друг перебил [^]*ой/);
   assert.match((await ask({ text: 'ой', wheels: true, lost: true })).text, /связь с колёсами оборвалась/);
+  assert.match((await ask({ text: 'ой', wheels: true, doing: true })).text, /выполняешь программу/);
   assert.equal((await ask({ text: 'x' }, 'https://evil.example')).status, 403);
   assert.equal((await call('POST', '/api/hear', 'x')).status, 403);
   assert.equal((await ask({ text: ' ' })).status, 400);
@@ -196,5 +314,15 @@ test('serves the page and the conversation over trusted https', async () => {
   assert.equal((await call('POST', '/api/voice', '{"text":"да"}', 'https://evil.example')).status, 403);
   assert.equal((await call('POST', '/api/voice', 'мусор', mine)).status, 400);
   assert.equal((await call('POST', '/api/voice', 'null', mine)).status, 502);
+  // The phone hangs up in the middle of a tale; the next question must not wait for its end.
+  await new Promise(resolve => {
+    const q = request({ host: '127.0.0.1', port, servername: 'pika-test.local', ca, method: 'POST', path: '/api/ask', headers: { host: 'pika-test.local:8443', origin: mine } }, r => {
+      r.on('error', () => {});
+      r.once('data', () => { q.destroy(); resolve(); });
+    });
+    q.on('error', () => {});
+    q.end('{"text":"сказка","wheels":true}');
+  });
+  assert.match((await ask({ text: 'дальше', wheels: true })).text, /дальше, ключ/);
   claude.stop(); server.close(); server.closeAllConnections();
 });

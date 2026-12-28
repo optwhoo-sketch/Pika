@@ -33,3 +33,32 @@ export function steps(actions, circle, pace = () => ({ go: GO, spin: TURN })) {
   }
   return all;
 }
+
+// Runs a whole program: moves, loops and choices, one after another. `body` does the work:
+// go(node), wait(seconds), say(text), near(cm), and alive(), which turns false on a stop.
+// Inside "until wall 40 (…)" `limit` is 40, and every drive forward looks out for that wall.
+// Returns false when the program was ended by its own "stop", from however deep inside,
+// and 'wall' when a drive met the wall its loop was waiting for.
+export async function play(program, body, random = Math.random, limit = undefined) {
+  for (const node of program) {
+    if (!body.alive() || node.stop) return false;
+    let inside = [];
+    if (node.repeat || node.forever || node.untilWall) {
+      for (let i = 0; body.alive() && (!node.repeat || i < node.repeat); i++) {
+        const end = await play(node.body, body, random, node.untilWall ?? limit);
+        if (end === 'wall' && node.untilWall) break;
+        if (end !== true) return end;
+        await body.breathe(); // a loop with nothing to do must not freeze the page
+      }
+    } else if (node.either) inside = node.either[Math.floor(random() * node.either.length)];
+    else if (node.near) inside = body.near(node.near) ? node.then : node.else;
+    else if (node.wait) await body.wait(node.wait);
+    else if (node.say) await body.say(node.say);
+    else if (node.move && await body.go(node, limit) === 'wall' && limit) return 'wall';
+    const end = await play(inside, body, random, limit);
+    if (end !== true) return end;
+  }
+  return true;
+}
+// A plain list of moves, with no loops or choices in it.
+export const plain = program => program.every(node => node.move && !node.until);

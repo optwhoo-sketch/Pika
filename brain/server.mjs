@@ -20,8 +20,9 @@ async function body(request) {
 }
 
 // What Pika's body feels, put before the friend's words.
-function feelings({ wheels, ahead, cut, lost }) {
+function feelings({ wheels, ahead, cut, lost, doing }) {
   const all = [];
+  if (doing) all.push('Ты прямо сейчас выполняешь программу, которую написал раньше.');
   if (lost) all.push('Недавно связь с колёсами оборвалась, может быть прямо на ходу. Где ты остановился и врезался ли, ты не знаешь.');
   if (!wheels) all.push('Колёса сейчас не подключены.');
   if (wheels && ahead > 0 && ahead < 60) all.push(`Спереди препятствие, до него ${Math.round(ahead)} см.`);
@@ -66,7 +67,7 @@ export function handler({ pages, claude, ears, voice }) {
         const text = ask.text.slice(0, 1000);
         const times = Array.isArray(ask.times) ? ask.times.slice(0, 3).map(Number) : [];
         if (times.length === 3 && times.every(Number.isFinite)) console.log(`Прошлый ответ, секунды от конца слов: понял ${times[0]}, придумал ${times[1]}, заговорил ${times[2]}`);
-        const moved = String(ask.moved ?? '').replace(/[^\w.,:= -]/g, '').slice(0, 300);
+        const moved = String(ask.moved ?? '').replace(/[^\w.,:= -]/g, '').slice(0, 800);
         if (moved) console.log('Колёса:', moved);
         console.log('Друг:', text);
         // One JSON line each: the mood and moves, then every sentence as soon as it is written.
@@ -76,9 +77,23 @@ export function handler({ pages, claude, ears, voice }) {
           if (!response.headersSent) response.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
           response.write(all.map(v => JSON.stringify(v) + '\n').join(''));
         };
-        const reply = await claude.ask(feelings(ask) + text, piece => lines(sentences.push(piece)));
-        console.log(`Пика [${reply.mood}]:`, reply.say, ...reply.moves.map(m => `{${[m.move, m.times, m.speed].filter(Boolean).join(' ')}}`));
-        lines([...sentences.end(), { done: true, moves: reply.moves }]);
+        // The phone hangs up when new words replace this answer.
+        const gone = new AbortController();
+        response.on('close', () => { if (!response.writableFinished) gone.abort(); });
+        const began = performance.now(), since = () => ((performance.now() - began) / 1000).toFixed(2);
+        let first;
+        const reply = await claude.ask(feelings(ask) + text, piece => {
+          const ready = sentences.push(piece);
+          if (ready.some(line => line.say)) first ??= since();
+          lines(ready);
+        }, gone.signal).catch(e => {
+          if (!gone.signal.aborted) throw e;
+          console.log(`Ответ перебили, Claude освободился через ${since()} с после вопроса`);
+        });
+        if (!reply) return;
+        console.log(`Claude в ${new Date().toTimeString().slice(0, 8)}: первая фраза ${first ?? since()} с, весь ответ ${since()} с`);
+        console.log(`Пика [${reply.mood}]:`, reply.say, reply.program ?? '');
+        lines([...sentences.end(), { done: true, moves: reply.moves, ...(reply.stop && { stop: true }), ...(reply.again && { again: true }) }]);
         return response.end();
       }
       if (path === '/api/version') return send(200, { version: await version(pages) });
