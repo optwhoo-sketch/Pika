@@ -7,12 +7,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { certificate } from '../brain/certificate.mjs';
-import { Claude, parseReply, Sentences } from '../brain/claude.mjs';
+import { Claude, parseProgram, parseReply, Sentences } from '../brain/claude.mjs';
 import { cleanSpeech, steps } from '../brain/ears.mjs';
 import { pikaServer } from '../brain/server.mjs';
 import { speakable, Voice } from '../brain/voice.mjs';
 import { MOVES } from '../brain/claude.mjs';
-import { steps as moveSteps } from '../docs/moves.js';
+import { plain, play, steps as moveSteps } from '../docs/moves.js';
 import { isEcho, isHum, STOP } from '../docs/words.js';
 import { between, pointing, step } from '../docs/compass.js';
 import { detector, resample, wav } from '../docs/hearing.js';
@@ -25,8 +25,45 @@ test('reads the mood tag', () => {
   assert.deepEqual(parseReply('Привет'), { say: 'Привет', mood: 'happy', moves: [] });
   assert.equal(parseReply('[unknown] Да').say, 'Да');
   assert.deepEqual(parseReply('[happy] {forward 2, Spin fast, fly, back 99, left 3 slow} Поехали!'), {
-    say: 'Поехали!', mood: 'happy', moves: [{ move: 'forward', times: 2 }, { move: 'spin', times: 1, speed: 'fast' }, { move: 'back', times: 30 }, { move: 'left', times: 3, speed: 'slow' }],
+    say: 'Поехали!', mood: 'happy', program: '{forward 2, Spin fast, fly, back 99, left 3 slow}', moves: [{ move: 'forward', times: 2 }, { move: 'spin', times: 1, speed: 'fast' }, { move: 'back', times: 30 }, { move: 'left', times: 3, speed: 'slow' }],
   });
+});
+
+test('reads a program with loops and choices', () => {
+  const wall = { move: 'forward', times: 1, until: 20 }, right = { move: 'right', times: 1 };
+  const { moves, say, stop } = parseReply('[happy] {forever (forward wall, right 1)} Еду.');
+  assert.deepEqual({ moves, say, stop }, { moves: [{ forever: true, body: [wall, right] }], say: 'Еду.', stop: undefined });
+  assert.deepEqual(parseProgram('repeat 4 (forward wall 50 slow, left 0.5), wait 2, say «Раз, два (три)», nod'), [
+    { repeat: 4, body: [{ move: 'forward', times: 1, until: 50, speed: 'slow' }, { move: 'left', times: 0.5 }] }, { wait: 2 }, { say: 'Раз, два (три)' }, { move: 'nod', times: 1 },
+  ]);
+  assert.deepEqual(parseProgram('if wall (right 1), else (forward 1), either (right 1) or (nod) or (wait 1)'), [
+    { near: 40, then: [right], else: [{ move: 'forward', times: 1 }] }, { either: [[right], [{ move: 'nod', times: 1 }], [{ wait: 1 }]] },
+  ]);
+  // Slips of the pen: no commas, a missing or a spare bracket, an empty loop, unknown words.
+  assert.deepEqual(parseProgram('forever (forward wall, right 1'), [{ forever: true, body: [wall, right] }]);
+  assert.deepEqual(parseProgram('nod), right 1'), [{ move: 'nod', times: 1 }, right]);
+  assert.deepEqual(parseProgram('forever (), fly (right 1), say, ('), [{ repeat: 1, body: [right] }, { repeat: 1, body: [] }]);
+  assert.equal(parseProgram('nod, '.repeat(500)).length, 60);
+  assert.deepEqual([parseReply('[happy] {stop} Стою.').stop, parseReply('[happy] {stop} Стою.').moves], [true, []]);
+  assert.deepEqual(new Sentences().push('[happy] {stop} С'), [{ mood: 'happy', moves: [], stop: true }]);
+});
+
+test('runs a program until it is stopped', async () => {
+  const run = async (text, { steps = 100, wall = () => false, random } = {}) => {
+    const did = [];
+    const add = what => { did.push(what); };
+    await play(parseProgram(text), {
+      alive: () => did.length < steps, near: wall, breathe: () => new Promise(setImmediate),
+      go: async n => add(n.move + (n.until ? ' wall' : '')), wait: async s => add(`wait ${s}`), say: async t => add(t),
+    }, random);
+    return did.join();
+  };
+  assert.equal(await run('forever (forward wall, right 1)', { steps: 7 }), 'forward wall,right,forward wall,right,forward wall,right,forward wall');
+  assert.equal(await run('repeat 2 (repeat 2 (nod), say «Бип»), wait 3'), 'nod,nod,Бип,nod,nod,Бип,wait 3');
+  assert.equal(await run('if wall 30 (left 1) else (right 1)', { wall: cm => cm === 30 }), 'left');
+  assert.equal(await run('if wall (left 1), nod'), 'nod');
+  assert.equal(await run('either (left 1) or (right 1)', { random: () => 0.9 }), 'right');
+  assert.ok(plain(parseProgram('forward 2, nod')) && !plain(parseProgram('forward wall')) && !plain(parseProgram('repeat 2 (nod)')));
 });
 
 test('cuts an answer into sentences while it is being written', () => {
@@ -188,6 +225,7 @@ test('serves the page and the conversation over trusted https', async () => {
   assert.match((await ask({ text: 'привет' })).text, /не подключены[^]*привет/);
   assert.match((await ask({ text: 'ой', wheels: true, ahead: 30, cut: true })).text, /до него 30 см[^]*Друг перебил [^]*ой/);
   assert.match((await ask({ text: 'ой', wheels: true, lost: true })).text, /связь с колёсами оборвалась/);
+  assert.match((await ask({ text: 'ой', wheels: true, doing: true })).text, /выполняешь программу/);
   assert.equal((await ask({ text: 'x' }, 'https://evil.example')).status, 403);
   assert.equal((await call('POST', '/api/hear', 'x')).status, 403);
   assert.equal((await ask({ text: ' ' })).status, 400);

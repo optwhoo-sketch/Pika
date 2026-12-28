@@ -13,7 +13,7 @@ const MOUTHS = {
 };
 const TALKING = ['M170 232Q200 242 230 232', 'M168 222Q200 226 232 222Q228 262 200 262Q172 262 168 222Z', 'M176 224Q200 226 224 224Q222 250 200 250Q178 250 176 224Z'];
 
-const HELLO = 'Привет! Я проснулся!', LOST = 'Ой, я потерял свой мозг. Проверьте, пожалуйста, Мак.', NO_WHEELS = 'Ой, я не чувствую колёс! Сейчас попробую их найти.', WALL = 'Ой, передо мной что-то стоит! Вперёд не проеду.';
+const HELLO = 'Привет! Я готов.', LOST = 'Нет связи с Маком.', NO_WHEELS = 'Потерял колёса. Подключаюсь снова.', WALL = 'Впереди препятствие.';
 const HUMS = ['Хмм...', 'Так-так...'];
 let mood = 'happy', run = null, chatter, saying;
 const state = (name, caption) => { document.body.dataset.state = name; $('caption').textContent = caption; };
@@ -149,7 +149,7 @@ async function answer(mine, sound) {
     const thought = mine.thought = mine.thinking = new AbortController();
     const humming = STOP.test(heard) || talking() || ears()?.busy ? null : hum(mine);
     const mineStill = () => active(mine) && mine.thought === thought;
-    const body = JSON.stringify({ text: heard, cut, wheels: connected(), ahead: distance(), times: mine.times, moved: lastMoves(), lost: justLost() });
+    const body = JSON.stringify({ text: heard, cut, wheels: connected(), ahead: distance(), doing: Boolean(mine.wheels && !mine.wheels.signal.aborted), times: mine.times, moved: lastMoves(), lost: justLost() });
     let head = { mood: 'happy', moves: [] }, reply = null, telling = null, finished = false;
     mine.times = null;
     const begin = async () => {
@@ -164,6 +164,7 @@ async function answer(mine, sound) {
       for await (const line of lines('api/ask', body, thought.signal)) {
         if (!mineStill()) return;
         if (line.mood) head = line;
+        if (line.stop) mine.wheels?.abort();
         if (line.say) {
           if (reply) reply.add(line.say); else { reply = speech(line.say, false); telling = begin(); }
         }
@@ -220,7 +221,21 @@ async function drive(mine, moves) {
   mine.wheels?.abort();
   const wheels = mine.wheels = new AbortController();
   mine.signal.addEventListener('abort', () => wheels.abort(), { once: true });
-  const wall = await perform(moves, wheels.signal, () => ears()?.disturb?.());
+  let quiet = 0;
+  const wall = await perform(moves, wheels.signal, {
+    // The ears miss a moment while they learn a new noise, so quick steps must not do it each time.
+    onStep() {
+      if (performance.now() < quiet) return;
+      quiet = performance.now() + 1500;
+      ears()?.disturb?.();
+    },
+    // Words from inside a program wait until nobody else is speaking.
+    async say(text, alive) {
+      await keep(text);
+      while (alive() && (talking() || mine.thinking || ears()?.busy)) await new Promise(r => setTimeout(r, 100));
+      if (alive() && active(mine)) await tell(mine, text);
+    },
+  });
   if (mine.wheels === wheels) mine.wheels = null;
   if (!wall || !active(mine)) return;
   // Wait for the end of the sentence, so the reason for standing still is always said.
@@ -300,7 +315,7 @@ for (const slider of document.querySelectorAll('input[type=range]')) {
 }
 $('circle').onchange = () => {
   try { localStorage.setItem('circle', $('circle').value); } catch {}
-  perform([{ move: 'spin', times: 1 }], undefined, undefined, true);
+  perform([{ move: 'spin', times: 1 }], undefined, { timed: true });
 };
 // Shows live how far the phone has turned since the tap. Needs no robot.
 let live = null;
