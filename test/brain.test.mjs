@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { request } from 'node:https';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -46,6 +47,31 @@ test('reads a program with loops and choices', () => {
   assert.equal(parseProgram('nod, '.repeat(500)).length, 60);
   assert.deepEqual([parseReply('[happy] {stop} Стою.').stop, parseReply('[happy] {stop} Стою.').moves], [true, []]);
   assert.deepEqual(new Sentences().push('[happy] {stop} С'), [{ mood: 'happy', moves: [], stop: true }]);
+});
+
+test('every example for Claude is a program it would really get', async () => {
+  const persona = await readFile(join(here, '..', 'brain', 'persona.md'), 'utf8');
+  const examples = persona.split('\n').filter(l => l.startsWith('- ') && /: \[\w+\] \{/.test(l));
+  assert.ok(examples.length > 10);
+  for (const line of examples) {
+    const { moves, stop, say } = parseReply(line.slice(line.lastIndexOf(': [') + 2));
+    assert.ok((moves.length || stop) && say, line);
+  }
+  // A walk by paper: these must end where they began, or as they look at the start.
+  const walk = async words => {
+    let x = 0, y = 0, angle = 0;
+    const line = examples.find(l => l.includes(words));
+    await play(parseReply(line.slice(line.lastIndexOf(': [') + 2)).moves, {
+      alive: () => true, near: () => false, breathe: async () => {}, wait: async () => {}, say: async () => {},
+      go: async ({ move, times }) => {
+        if (move === 'right' || move === 'left') angle += (move === 'right' ? 1 : -1) * times * Math.PI / 2;
+        else { x += Math.sin(angle) * times; y += Math.cos(angle) * times; }
+      },
+    });
+    return [x, y].map(v => Math.round(v * 10) / 10 + 0);
+  };
+  for (const words of ['Проедь квадрат', 'треугольник', 'вернись на место', 'туда и обратно']) assert.deepEqual(await walk(words), [0, 0], words);
+  assert.deepEqual(await walk('Объедь'), [0, 7]);
 });
 
 test('runs a program until it is stopped', async () => {
@@ -102,6 +128,17 @@ test('keeps one conversation, in order, without an API key', async () => {
   await assert.rejects(claude.ask('лимит'), /limit/);
   await assert.rejects(claude.ask('умри'), /stopped/);
   assert.equal((await claude.ask('снова')).say, '1: снова, ключ нет');
+  claude.stop();
+});
+
+test('new words cut off an answer that is still being written', async () => {
+  const claude = fake(), control = new AbortController();
+  const tale = claude.ask('сказка', () => control.abort(), control.signal), next = claude.ask('другое');
+  await assert.rejects(tale, { name: 'AbortError' });
+  // The same process goes on, so the talk is not forgotten.
+  assert.equal((await next).say, '2: другое, ключ нет');
+  await assert.rejects(claude.ask('поздно', undefined, AbortSignal.abort()), { name: 'AbortError' });
+  assert.equal((await claude.ask('ещё')).say, '3: ещё, ключ нет');
   claude.stop();
 });
 
@@ -234,5 +271,15 @@ test('serves the page and the conversation over trusted https', async () => {
   assert.equal((await call('POST', '/api/voice', '{"text":"да"}', 'https://evil.example')).status, 403);
   assert.equal((await call('POST', '/api/voice', 'мусор', mine)).status, 400);
   assert.equal((await call('POST', '/api/voice', 'null', mine)).status, 502);
+  // The phone hangs up in the middle of a tale; the next question must not wait for its end.
+  await new Promise(resolve => {
+    const q = request({ host: '127.0.0.1', port, servername: 'pika-test.local', ca, method: 'POST', path: '/api/ask', headers: { host: 'pika-test.local:8443', origin: mine } }, r => {
+      r.on('error', () => {});
+      r.once('data', () => { q.destroy(); resolve(); });
+    });
+    q.on('error', () => {});
+    q.end('{"text":"сказка","wheels":true}');
+  });
+  assert.match((await ask({ text: 'дальше', wheels: true })).text, /дальше, ключ/);
   claude.stop(); server.close(); server.closeAllConnections();
 });

@@ -77,7 +77,21 @@ export function handler({ pages, claude, ears, voice }) {
           if (!response.headersSent) response.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
           response.write(all.map(v => JSON.stringify(v) + '\n').join(''));
         };
-        const reply = await claude.ask(feelings(ask) + text, piece => lines(sentences.push(piece)));
+        // The phone hangs up when new words replace this answer.
+        const gone = new AbortController();
+        response.on('close', () => { if (!response.writableFinished) gone.abort(); });
+        const began = performance.now(), since = () => ((performance.now() - began) / 1000).toFixed(2);
+        let first;
+        const reply = await claude.ask(feelings(ask) + text, piece => {
+          const ready = sentences.push(piece);
+          if (ready.some(line => line.say)) first ??= since();
+          lines(ready);
+        }, gone.signal).catch(e => {
+          if (!gone.signal.aborted) throw e;
+          console.log(`Ответ перебили, Claude освободился через ${since()} с после вопроса`);
+        });
+        if (!reply) return;
+        console.log(`Claude в ${new Date().toTimeString().slice(0, 8)}: первая фраза ${first ?? since()} с, весь ответ ${since()} с`);
         console.log(`Пика [${reply.mood}]:`, reply.say, reply.program ?? '');
         lines([...sentences.end(), { done: true, moves: reply.moves, ...(reply.stop && { stop: true }) }]);
         return response.end();

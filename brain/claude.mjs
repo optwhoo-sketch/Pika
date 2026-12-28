@@ -1,6 +1,7 @@
 // Talks to the ordinary Claude Code program on this computer, signed in with
 // its owner's own plan. One process stays open, so Pika remembers the talk.
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 
 export const MOODS = ['happy', 'sad', 'surprised', 'sleepy', 'love', 'curious', 'grumpy'];
@@ -158,27 +159,42 @@ export class Claude {
     });
   }
 
-  // `write` gets the answer piece by piece, while Claude is still writing it.
-  ask(text, write = () => {}) {
-    const turn = this.queue.then(() => this.turn(text, write));
+  // `write` gets the answer piece by piece, while Claude is still writing it. An aborted
+  // `signal` drops the answer at once, so that the next words don't wait for its end.
+  ask(text, write = () => {}, signal) {
+    const turn = this.queue.then(() => this.turn(text, write, signal));
     this.queue = turn.catch(() => {});
     return turn;
   }
 
-  async turn(text, write) {
+  async turn(text, write, signal) {
+    signal?.throwIfAborted();
     if (!this.child) this.start();
     const { child } = this;
-    let timer, pieces = 0;
+    let timer, interrupt, pieces = 0;
     try {
       const reply = await new Promise((resolve, reject) => {
         this.waiter = { child, resolve, reject, write: piece => { pieces++; write(piece); } };
-        timer = setTimeout(() => { child.kill(); reject(new Error('Claude Code took too long')); }, this.timeout);
+        const limit = ms => { timer = setTimeout(() => { child.kill(); reject(new Error('Claude Code took too long')); }, ms); };
+        limit(this.timeout);
         child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } }) + '\n');
+        // The turn still ends with a result of its own; only then may the next one begin.
+        interrupt = () => {
+          child.stdin.write(JSON.stringify({ type: 'control_request', request_id: randomUUID(), request: { subtype: 'interrupt' } }) + '\n');
+          clearTimeout(timer);
+          limit(3000);
+        };
+        signal?.addEventListener('abort', interrupt, { once: true });
       });
+      signal?.throwIfAborted();
       if (!pieces) write(reply);
       return parseReply(reply);
+    } catch (e) {
+      signal?.throwIfAborted();
+      throw e;
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', interrupt);
       this.waiter = null;
     }
   }
