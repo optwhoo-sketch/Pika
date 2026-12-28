@@ -48,6 +48,10 @@ export function parseProgram(text) {
       if (!body.length) return null;
       return word === 'forever' ? { forever: true, body } : { repeat: Math.round(amount(number, 1, 100, 2)), body };
     }
+    if (word === 'until') {
+      const body = block(depth);
+      return body.length ? { untilWall: amount(number, 12, 150, 30), body } : null;
+    }
     if (word === 'if') {
       const then = block(depth);
       // A comma before "else" is an easy slip.

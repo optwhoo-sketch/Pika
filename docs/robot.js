@@ -173,9 +173,8 @@ export function lastMoves() {
 // Drives one step. `until` is how near something must be, in centimetres, to end a drive
 // that has no length of its own. Returns 'wall' if a wall ended the step.
 const BLIND = 20_000, STUCK = 3000, ENOUGH = 60_000;
-async function drive([l, r, ms, degrees], alive, { timed, until, onStep }) {
-  const ahead0 = l + r > 0, limit = until ?? WALL;
-  const near = () => ahead0 && seen(limit);
+async function drive([l, r, ms, degrees], alive, { timed, until, limit, onStep }) {
+  const ahead0 = l + r > 0, near = () => ahead0 && seen(Math.max(until ?? WALL, limit ?? 0));
   if (near()) { story.push(`${l},${r}:wall`); await pause(200); return 'wall'; }
   onStep(`${l + r ? 'straight' : 'turn'} ${Math.abs(l)}`);
   auto = null; lowest = 0;
@@ -268,10 +267,12 @@ export async function perform(program, signal, { onStep = () => {}, say = async 
         const said = say(text, alive).catch(() => {}).then(() => { over = true; });
         while (alive() && !over) await Promise.race([said, pause(50)]);
       },
-      async go(node) {
+      async go(node, limit) {
         for (const one of steps([node], $('circle').value * 1000, pace)) {
           if (!alive()) return;
-          if (await drive(one, alive, { timed, until: node.until, onStep }) === 'wall') wall = true;
+          if (await drive(one, alive, { timed, until: node.until, limit, onStep }) !== 'wall') continue;
+          wall = true;
+          if (limit) return 'wall';
         }
       },
     });

@@ -86,6 +86,15 @@ test('understands a stop inside, a turn the other way and a second thought', () 
   assert.deepEqual(parseReply('[happy] {nod} Раз. {spin} Два.').moves.map(m => m.move), ['nod', 'spin']);
 });
 
+test('a loop until the wall ends at once, also in the middle', async () => {
+  const program = parseProgram('until wall 30 (repeat 2 (forward 2, left 1)), nod, forward 1'), did = [];
+  assert.deepEqual(program[0], { untilWall: 30, body: [{ repeat: 2, body: [{ move: 'forward', times: 2 }, { move: 'left', times: 1 }] }] });
+  let drives = 0;
+  const end = await play(program, { alive: () => true, near: () => false, breathe: async () => {}, go: async (n, limit) => { did.push(n.move + (limit ?? '')); if (n.move === 'forward' && ++drives > 2) return 'wall'; } });
+  // The last drive is outside the loop: a wall there does not end the program.
+  assert.deepEqual([did.join(), end], ['forward30,left30,forward30,left30,forward30,nod,forward', true]);
+});
+
 test('runs a program until it is stopped', async () => {
   const run = async (text, { steps = 100, wall = () => false, random } = {}) => {
     const did = [];
