@@ -1,6 +1,6 @@
 // Bluetooth link to the micro:bit, and the remote control drawer.
 import { follow, working } from './compass.js';
-import { plain, play, steps } from './moves.js';
+import { plain, play, rolls, steps } from './moves.js';
 export const $ = id => document.getElementById(id);
 const UART = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
 let device, rx, sending = false, move = null, x = 0, y = 0, touching = false, wasMoving = false, auto = null, ahead = 0, echoes = [], losses = 0, sameAt = 0, sameCm = 0, lowest = 0, lostNow = false, slowest = 0, wanted = false;
@@ -241,31 +241,37 @@ function halt() { auto = [0, 0]; move = null; send('S'); }
 // stick, a lost link, or when another program begins.
 // Returns true if a wall cut short a plain list of moves.
 let current = null;
-export async function perform(program, signal, { onStep = () => {}, say = async () => {}, timed = false } = {}) {
+export async function perform(program, signal, { onStep = () => {}, say = async () => {}, look = async () => {}, timed = false } = {}) {
   const before = current, mine = current = { stopped: false };
   let finished;
   mine.done = new Promise(f => { finished = f; });
   // The old program has to let go of the wheels first, or its last "stop" would end this one.
   if (before) { before.stopped = true; await before.done; }
   let wall = false;
-  const joined = losses;
-  const alive = () => !mine.stopped && !signal?.aborted && Boolean(rx) && losses === joined && !x && !y && !document.hidden;
+  const joined = losses, needsWheels = rolls(program);
+  const alive = () => !mine.stopped && !signal?.aborted && (!needsWheels || Boolean(rx) && losses === joined) && !x && !y && !document.hidden;
   const rest = async seconds => {
     const end = performance.now() + seconds * 1000;
     while (alive() && performance.now() < end) await pause(Math.min(50, Math.max(0, end - performance.now())));
   };
+  // Stands still while something else goes on, but lets go at once when the program is stopped.
+  const during = async work => {
+    let over = false;
+    const done = work(alive).catch(() => {}).then(() => { over = true; });
+    while (alive() && !over) await Promise.race([done, pause(50)]);
+  };
   try {
-    if (!rx) { story.push('no-wheels'); return false; }
+    if (!rx && needsWheels) { story.push('no-wheels'); return false; }
     await play(program, {
       alive,
       breathe: () => pause(20),
       near: cm => ahead > 0 && ahead < cm,
       async wait(seconds) { halt(); await rest(seconds); },
-      async say(text) {
+      async say(text) { halt(); await during(alive => say(text, alive)); },
+      async look() {
         halt();
-        let over = false;
-        const said = say(text, alive).catch(() => {}).then(() => { over = true; });
-        while (alive() && !over) await Promise.race([said, pause(50)]);
+        if (rx) await rest(0.4); // a photo taken while still rolling is a blur
+        await during(look);
       },
       async go(node, limit) {
         for (const one of steps([node], $('circle').value * 1000, pace)) {

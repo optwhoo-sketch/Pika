@@ -2,8 +2,9 @@
 import { askGyroscope, follow, working } from './compass.js';
 import { $, connected, distance, justLost, lastMoves, perform, send } from './robot.js';
 import { closeEars, ears, openEars, SILENCE, wakeAudio } from './hearing.js';
+import { closeEyes, openEyes, seeing, snapshot } from './sight.js';
 import { chooseVoice, hush, keep, prepared, say, speech, talking, voice } from './voice.js';
-import { isEcho, isHum, STOP } from './words.js';
+import { isEcho, isHum, LOOK, STOP } from './words.js';
 
 const LIGHTS = { happy: '0,120,0', sad: '0,0,90', surprised: '120,90,0', sleepy: '10,0,20', love: '140,0,40', curious: '0,90,120', grumpy: '140,20,0' };
 const MATRIX = { happy: 0, sad: 1, surprised: 2, sleepy: 3, love: 4, curious: 2, grumpy: 1 };
@@ -13,7 +14,7 @@ const MOUTHS = {
 };
 const TALKING = ['M170 232Q200 242 230 232', 'M168 222Q200 226 232 222Q228 262 200 262Q172 262 168 222Z', 'M176 224Q200 226 224 224Q222 250 200 250Q178 250 176 224Z'];
 
-const HELLO = 'Привет! Я готов.', LOST = 'Нет связи с Маком.', NO_WHEELS = 'Потерял колёса. Подключаюсь снова.', WALL = 'Впереди препятствие.';
+const HELLO = 'Привет! Я готов.', LOST = 'Нет связи с Маком.', NO_WHEELS = 'Потерял колёса. Подключаюсь снова.', WALL = 'Впереди препятствие.', TIRED = 'Не нашёл. Скажи, и я посмотрю ещё.';
 const HUMS = ['Хмм...', 'Так-так...'];
 let mood = 'happy', run = null, chatter, saying;
 const state = (name, caption) => { document.body.dataset.state = name; $('caption').textContent = caption; };
@@ -143,57 +144,78 @@ async function answer(mine, sound) {
     const times = [since()];
     if (STOP.test(heard)) mine.wheels?.abort();
     if (!heard || isHum(heard) || cut && !STOP.test(heard) && isEcho(heard, mine.said?.said() ?? '')) { if (!ears()?.busy) goOn(mine); return; }
-    // New words replace whatever Pika was thinking of or going to say.
-    mine.left = null;
-    mine.thought?.abort();
-    const thought = mine.thought = mine.thinking = new AbortController();
-    const humming = STOP.test(heard) || talking() || ears()?.busy ? null : hum(mine);
-    const mineStill = () => active(mine) && mine.thought === thought;
-    const body = JSON.stringify({ text: heard, cut, wheels: connected(), ahead: distance(), doing: Boolean(mine.wheels && !mine.wheels.signal.aborted), times: mine.times, moved: lastMoves(), lost: justLost() });
-    let head = { mood: 'happy', moves: [] }, reply = null, telling = null, finished = false, moving = false;
-    mine.times = null;
-    const begin = async () => {
-      times.push(since());
-      await humming;
+    mine.looks = 0;
+    await think(mine, { text: heard, cut, picture: LOOK.test(heard) ? snapshot() : null }, { times, since, humming: () => STOP.test(heard) || talking() || ears()?.busy ? null : hum(mine) });
+  } catch { await lost(mine); }
+}
+
+async function lost(mine) {
+  if (!active(mine)) return;
+  mine.thinking = null;
+  stop();
+  setMood('sad');
+  await speak(LOST);
+  if (!run) state('idle', 'Нажми, чтобы попробовать ещё раз');
+}
+
+// Asks Claude and plays the answer: the words and the moves. `clock` measures how long a friend waits.
+async function think(mine, asked, clock) {
+  // Something new replaces whatever Pika was thinking of or going to say.
+  mine.left = null;
+  mine.thought?.abort();
+  const thought = mine.thought = mine.thinking = new AbortController();
+  if (asked.picture) state('thinking', 'Смотрю…');
+  const humming = clock?.humming();
+  const mineStill = () => active(mine) && mine.thought === thought;
+  const body = JSON.stringify({ ...asked, eyes: seeing(), wheels: connected(), ahead: distance(), doing: Boolean(!asked.last && mine.wheels && !mine.wheels.signal.aborted), times: mine.times, moved: lastMoves(), lost: justLost() });
+  let head = { mood: 'happy', moves: [] }, reply = null, telling = null, finished = false, moving = false;
+  mine.times = null;
+  const begin = async () => {
+    clock?.times.push(clock.since());
+    await humming;
+    if (!mineStill()) return;
+    mine.thinking = null;
+    setMood(head.mood);
+    await tell(mine, reply, () => head.moves, () => { moving = true; if (clock) mine.times ??= [...clock.times, clock.since()]; });
+  };
+  try {
+    for await (const line of lines('api/ask', body, thought.signal)) {
       if (!mineStill()) return;
-      mine.thinking = null;
-      setMood(head.mood);
-      await tell(mine, reply, () => head.moves, () => { moving = true; mine.times ??= [...times, since()]; });
-    };
-    try {
-      for await (const line of lines('api/ask', body, thought.signal)) {
-        if (!mineStill()) return;
-        if (line.mood) head = line;
-        if (line.stop) mine.wheels?.abort();
-        if (line.say) {
-          if (reply) reply.add(line.say); else { reply = speech(line.say, false); telling = begin(); }
-        }
-        if (line.done) {
-          finished = true;
-          reply?.end();
-          if (!reply) telling = begin();
-          // Moves named only in the middle of the answer, or a second program that corrects the first.
-          else if (line.again || !head.moves.length) {
-            if (line.again && !moving) head = { ...head, moves: line.moves };
-            else if (line.moves.length) drive(mine, line.moves);
-          }
+      if (line.mood) head = line;
+      if (line.stop) mine.wheels?.abort();
+      if (line.say) {
+        if (reply) reply.add(line.say); else { reply = speech(line.say, false); telling = begin(); }
+      }
+      if (line.done) {
+        finished = true;
+        reply?.end();
+        if (!reply) telling = begin();
+        // Moves named only in the middle of the answer, or a second program that corrects the first.
+        else if (line.again || !head.moves.length) {
+          if (line.again && !moving) head = { ...head, moves: line.moves };
+          else if (line.moves.length) drive(mine, line.moves);
         }
       }
-      if (!finished) throw new Error('broken off');
-    } catch (e) {
-      if (thought.signal.aborted) return;
-      // Half an answer is better than none.
-      if (!reply) throw e;
-    } finally { reply?.end(); }
-    await telling;
-  } catch {
-    if (!active(mine)) return;
-    mine.thinking = null;
-    stop();
-    setMood('sad');
-    await speak(LOST);
-    if (!run) state('idle', 'Нажми, чтобы попробовать ещё раз');
-  }
+    }
+    if (!finished) throw new Error('broken off');
+  } catch (e) {
+    if (thought.signal.aborted) return;
+    // Half an answer is better than none.
+    if (!reply) throw e;
+  } finally { reply?.end(); }
+  await telling;
+}
+
+// The step "look" of a program: one photo, and Claude says or does something about it. Its answer
+// may hold another look (`last` means that nothing else is left to do), so without a friend's word there is an end to it, to spare the plan's limits.
+const MOST_LOOKS = 10; // a full circle by 45 degrees, and a little more
+async function look(mine, alive, last) {
+  const picture = snapshot();
+  while (alive() && (talking() || mine.thinking || ears()?.busy)) await new Promise(r => setTimeout(r, 100));
+  if (!alive() || !active(mine)) return;
+  mine.looks = (mine.looks ?? 0) + 1;
+  if (mine.looks > MOST_LOOKS) { mine.wheels?.abort(); return tell(mine, TIRED); }
+  try { await think(mine, { looked: true, last, picture }); } catch { await lost(mine); }
 }
 
 // Says it and does it. The moves begin with the first word.
@@ -234,6 +256,7 @@ async function drive(mine, moves) {
       while (alive() && (talking() || mine.thinking || ears()?.busy)) await new Promise(r => setTimeout(r, 100));
       if (alive() && active(mine)) await tell(mine, text);
     },
+    look: alive => look(mine, alive, Boolean(moves.at(-1).look)),
   });
   if (mine.wheels === wheels) mine.wheels = null;
   if (!wall || !active(mine)) return;
@@ -251,6 +274,7 @@ function stop() {
   run = null;
   if (old) { clearTimeout(old.rest); old.abort(); old.thought?.abort(); }
   closeEars();
+  closeEyes();
   hush();
 }
 
@@ -267,7 +291,7 @@ $('face').onclick = async () => {
   wakeAudio();
   navigator.wakeLock?.request('screen').catch(() => {});
   // The question about the microphone comes first, so it doesn't cut into the greeting.
-  if (sleeping) $('caption').textContent = 'Разреши движение и микрофон, и я проснусь';
+  if (sleeping) $('caption').textContent = 'Разреши движение, микрофон и камеру, и я проснусь';
   // Turns are exact when the phone lets the page read its gyroscope.
   await askGyroscope();
   if (!active(mine)) return;
@@ -278,7 +302,10 @@ $('face').onclick = async () => {
     return;
   }
   if (!active(mine)) return;
+  const eyes = $('eyes').checked ? openEyes() : null;
   if (!sleeping) return ready();
+  await eyes; // its question must not cut into the greeting
+  if (!active(mine)) return;
   showMood();
   await tell(mine, HELLO);
 };
@@ -300,7 +327,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden && run) { stop(); state('idle', 'Нажми, чтобы поговорить'); }
 });
 
-const prepare = () => { for (const phrase of [HELLO, ...HUMS, WALL, NO_WHEELS, LOST]) keep(phrase); };
+const prepare = () => { for (const phrase of [HELLO, ...HUMS, WALL, NO_WHEELS, TIRED, LOST]) keep(phrase); };
 try { $('speed').value = localStorage.getItem('speed') ?? $('speed').value; } catch {}
 $('speed').addEventListener('change', () => { try { localStorage.setItem('speed', $('speed').value); } catch {} });
 try { $('circle').value = localStorage.getItem('circle') ?? $('circle').value; } catch {}
@@ -349,6 +376,13 @@ for (const id of ['speaker', 'height', 'tempo']) $(id).onchange = async () => {
 };
 try { $('cut').checked = localStorage.getItem('cut') !== 'no'; } catch {}
 $('cut').onchange = () => { try { localStorage.setItem('cut', $('cut').checked ? 'yes' : 'no'); } catch {} };
+try { $('eyes').checked = localStorage.getItem('eyes') !== 'no'; } catch {}
+$('eyes').onchange = () => {
+  try { localStorage.setItem('eyes', $('eyes').checked ? 'yes' : 'no'); } catch {}
+  if (!$('eyes').checked) closeEyes(); else if (run) openEyes();
+};
+// Under «Пульт» one can see what Pika saw last, to aim the phone.
+addEventListener('seen', e => { $('seen').src = e.detail; $('seen').hidden = false; });
 mouth(MOUTHS.sleepy);
 prepare();
 

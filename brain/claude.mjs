@@ -70,6 +70,7 @@ export function parseProgram(text) {
       return said ? { say: said } : null;
     }
     if (word === 'stop') return { stop: true };
+    if (word === 'look') return { look: true };
     if (!MOVES.includes(word) || Number(number) === 0) return null;
     const speed = args.find(a => a === 'fast' || a === 'slow');
     if (word === 'forward' && args.includes('wall')) return { move: word, times: 1, until: amount(number, 12, 150, 20), ...(speed && { speed }) };
@@ -178,14 +179,17 @@ export class Claude {
 
   // `write` gets the answer piece by piece, while Claude is still writing it. An aborted
   // `signal` drops the answer at once, so that the next words don't wait for its end.
-  ask(text, write = () => {}, signal) {
-    const turn = this.queue.then(() => this.turn(text, write, signal));
+  // `picture` is a photo of what Pika sees, as base64 JPEG.
+  ask(text, write = () => {}, signal, picture) {
+    const turn = this.queue.then(() => this.turn(text, write, signal, picture));
     this.queue = turn.catch(() => {});
     return turn;
   }
 
-  async turn(text, write, signal) {
+  async turn(text, write, signal, picture) {
     signal?.throwIfAborted();
+    const content = [{ type: 'text', text }];
+    if (picture) content.unshift({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: picture } });
     if (!this.child) this.start();
     const { child } = this;
     let timer, interrupt, begun = false, pieces = 0;
@@ -207,7 +211,7 @@ export class Claude {
           }, ms);
         };
         limit(this.timeout);
-        child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } }) + '\n');
+        child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n');
         // The turn still ends with a result of its own; only then may the next one begin.
         interrupt = () => {
           if (!begun) return;

@@ -13,8 +13,8 @@ import { cleanSpeech, steps } from '../brain/ears.mjs';
 import { pikaServer } from '../brain/server.mjs';
 import { speakable, Voice } from '../brain/voice.mjs';
 import { MOVES } from '../brain/claude.mjs';
-import { plain, play, steps as moveSteps } from '../docs/moves.js';
-import { isEcho, isHum, STOP } from '../docs/words.js';
+import { plain, play, rolls, steps as moveSteps } from '../docs/moves.js';
+import { isEcho, isHum, LOOK, STOP } from '../docs/words.js';
 import { between, pointing, step } from '../docs/compass.js';
 import { detector, resample, wav } from '../docs/hearing.js';
 
@@ -93,6 +93,20 @@ test('a loop until the wall ends at once, also in the middle', async () => {
   const end = await play(program, { alive: () => true, near: () => false, breathe: async () => {}, go: async (n, limit) => { did.push(n.move + (limit ?? '')); if (n.move === 'forward' && ++drives > 2) return 'wall'; } });
   // The last drive is outside the loop: a wall there does not end the program.
   assert.deepEqual([did.join(), end], ['forward30,left30,forward30,left30,forward30,nod,forward', true]);
+});
+
+test('looks as a step of a program, with or without wheels', async () => {
+  const program = parseProgram('right 1, look, repeat 2 (look)'), did = [];
+  await play(program, { alive: () => true, near: () => false, breathe: async () => {}, go: async n => { did.push(n.move); }, look: async () => { did.push('look'); } });
+  assert.deepEqual(did, ['right', 'look', 'look', 'look']);
+  assert.equal(rolls(program), true);
+  assert.equal(rolls(parseProgram('look, repeat 2 (say «да», look)')), false);
+  assert.equal(rolls(parseProgram('either (look) or (if wall (nod))')), true);
+});
+
+test('knows which words need eyes', () => {
+  for (const words of ['Посмотри!', 'смотри, что я сделал', 'Что это?', 'Пика, что ты видишь?', 'Какого цвета моя кофта?', 'что у меня в руке', 'Прочитай, что тут написано', 'Кто здесь?', 'Глянь сюда', 'осмотрись']) assert.ok(LOOK.test(words), words);
+  for (const words of ['Поехали вперёд', 'Стой', 'Расскажи сказку', 'Повернись направо', 'Привет, как дела?', 'Что ты умеешь?']) assert.ok(!LOOK.test(words), words);
 });
 
 test('runs a program until it is stopped', async () => {
@@ -306,6 +320,12 @@ test('serves the page and the conversation over trusted https', async () => {
   assert.match((await ask({ text: 'ой', wheels: true, ahead: 30, cut: true })).text, /до него 30 см[^]*Друг перебил [^]*ой/);
   assert.match((await ask({ text: 'ой', wheels: true, lost: true })).text, /связь с колёсами оборвалась/);
   assert.match((await ask({ text: 'ой', wheels: true, doing: true })).text, /выполняешь программу/);
+  const picture = Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString('base64');
+  assert.match((await ask({ text: 'что это', wheels: true, eyes: true, picture })).text, /пришёл снимок[^]*что это \+ image\/jpeg \/9j\/4A==/);
+  assert.match((await ask({ looked: true, wheels: true, eyes: true, picture })).text, /Ты посмотрел[^]*image\/jpeg/);
+  assert.match((await ask({ looked: true, wheels: true, eyes: false })).text, /снимка нет[^]*Камера сейчас закрыта/);
+  for (const wrong of ['iVBORw0KGgo=', 5, { a: 1 }, 'https://evil.example/a.jpg']) assert.equal((await ask({ text: 'что это', picture: wrong })).status, 400);
+  assert.equal((await ask({ picture })).status, 400);
   assert.equal((await ask({ text: 'x' }, 'https://evil.example')).status, 403);
   assert.equal((await call('POST', '/api/hear', 'x')).status, 403);
   assert.equal((await ask({ text: ' ' })).status, 400);

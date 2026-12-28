@@ -4,6 +4,7 @@ A small program for a Mac at home. The phone sends it what it heard, the Mac tur
 
 - Claude is the ordinary Claude Code program, signed in on this Mac with its owner's own plan. There is no API key. It starts with no tools, no settings and no connectors, in an empty folder, because a child's words go straight into it.
 - Speech becomes text on the Mac itself, with whisper.cpp. The sound does not leave home; the text goes to Claude.
+- When Pika is asked to look, the phone sends one photo with the words, never video. It goes to Claude, and neither the Mac nor the phone keeps it.
 - This is for one household. A Claude account is for adults (18+), so an adult plays along.
 
 ## Install once
@@ -31,7 +32,7 @@ Without it Pika speaks with the phone's own, more robotic voice. The speaker and
 npm start
 ```
 
-It prints two addresses. Open the `http` one once in Safari on the phone: it gives the phone the certificate that lets a page from the Mac use the microphone and Bluetooth. After that open the `https` one in Bluefy. The phone and the Mac must be on the same Wi-Fi.
+It prints two addresses. Open the `http` one once in Safari on the phone: it gives the phone the certificate that lets a page from the Mac use the microphone, the camera and Bluetooth. After that open the `https` one in Bluefy. The phone and the Mac must be on the same Wi-Fi.
 
 `PIKA_MODEL=opus npm start` picks another Claude model; `sonnet` is the default because it answers sooner.
 

@@ -6,22 +6,25 @@ import { readFile, readdir } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
-const MAX_AUDIO = 1_200_000; // more than 30 seconds of 16 kHz speech
+const MAX_BODY = 1_200_000; // more than 30 seconds of 16 kHz speech, or a photo
 
 async function body(request) {
   const parts = [];
   let size = 0;
   for await (const part of request) {
     size += part.length;
-    if (size > MAX_AUDIO) throw Object.assign(new Error('too long'), { status: 413 });
+    if (size > MAX_BODY) throw Object.assign(new Error('too long'), { status: 413 });
     parts.push(part);
   }
   return Buffer.concat(parts);
 }
 
 // What Pika's body feels, put before the friend's words.
-function feelings({ wheels, ahead, cut, lost, doing }) {
+function feelings({ wheels, ahead, cut, lost, doing, eyes, looked, picture }) {
   const all = [];
+  if (looked) all.push(picture ? 'Ты посмотрел. На снимке то, что сейчас перед тобой.' : 'Ты попробовал посмотреть, но снимка нет.');
+  else if (picture) all.push('Вместе со словами пришёл снимок того, что сейчас перед тобой.');
+  if (eyes === false) all.push('Камера сейчас закрыта.');
   if (doing) all.push('Ты прямо сейчас выполняешь программу, которую написал раньше.');
   if (lost) all.push('Недавно связь с колёсами оборвалась, может быть прямо на ходу. Где ты остановился и врезался ли, ты не знаешь.');
   if (!wheels) all.push('Колёса сейчас не подключены.');
@@ -29,6 +32,9 @@ function feelings({ wheels, ahead, cut, lost, doing }) {
   if (cut) all.push('Друг перебил тебя, и ты замолчал на полуслове.');
   return all.length ? `(${all.join(' ')}) ` : '';
 }
+
+// Only a real JPEG goes on to Claude.
+const isPhoto = picture => typeof picture === 'string' && /^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(picture);
 
 // Changes whenever a page file does, so an open page can tell that it is old.
 async function version(pages) {
@@ -63,13 +69,15 @@ export function handler({ pages, claude, ears, voice }) {
           response.writeHead(200, { 'content-type': 'audio/wav', 'cache-control': 'no-store' });
           return response.end(sound);
         }
-        if (typeof ask?.text !== 'string' || !ask.text.trim()) return send(400, { error: 'text' });
-        const text = ask.text.slice(0, 1000);
+        // Words from a friend, or a look that Pika's own program took, without any words.
+        const text = typeof ask?.text === 'string' ? ask.text.trim().slice(0, 1000) : '';
+        if (!text && !ask?.looked) return send(400, { error: 'text' });
+        if (ask.picture && !isPhoto(ask.picture)) return send(400, { error: 'picture' });
         const times = Array.isArray(ask.times) ? ask.times.slice(0, 3).map(Number) : [];
         if (times.length === 3 && times.every(Number.isFinite)) console.log(`Прошлый ответ, секунды от конца слов: понял ${times[0]}, придумал ${times[1]}, заговорил ${times[2]}`);
         const moved = String(ask.moved ?? '').replace(/[^\w.,:= -]/g, '').slice(0, 800);
         if (moved) console.log('Колёса:', moved);
-        console.log('Друг:', text);
+        console.log(text ? `Друг: ${text}` : 'Пика смотрит', ask.picture ? `(снимок ${Math.round(ask.picture.length * 0.75 / 1024)} КБ)` : '');
         // One JSON line each: the mood and moves, then every sentence as soon as it is written.
         const sentences = new Sentences();
         const lines = all => {
@@ -86,7 +94,7 @@ export function handler({ pages, claude, ears, voice }) {
           const ready = sentences.push(piece);
           if (ready.some(line => line.say)) first ??= since();
           lines(ready);
-        }, gone.signal).catch(e => {
+        }, gone.signal, ask.picture).catch(e => {
           if (!gone.signal.aborted) throw e;
           console.log(`Ответ перебили, Claude освободился через ${since()} с после вопроса`);
         });
