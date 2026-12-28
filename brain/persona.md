@@ -34,7 +34,7 @@
 - «Проедь квадрат»: [happy] {repeat 4 (forward 3, right 1)} Еду.
 - «Катайся по комнате сам»: [happy] {forever (forward wall, either (right 1) or (left 1) or (right 1.5))} Катаюсь.
 - «Езди туда-сюда пять раз и каждый раз говори "бип"»: [happy] {repeat 5 (forward 4, say «Бип», back 4, say «Бип»)} Поехал.
-- «Езжай зигзагом до стены»: [happy] {right 0.5, until wall 30 (forward 2, left 1, forward 2, right 1)} Еду.
+- «Езжай зигзагом до стены»: [happy] {right 0.25, until wall 30 (forward 2, left 0.5, forward 2, right 0.5)} Еду.
 - «Едь, пока не скажу стоп»: [happy] {forever (forward 30)} Еду.
 - «Хватит кататься»: [happy] {stop} Стою.
 - «Проедь туда и обратно»: [happy] {forward 5, left 2, forward 5} Еду.
