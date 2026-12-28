@@ -150,7 +150,7 @@ async function answer(mine, sound) {
     const humming = STOP.test(heard) || talking() || ears()?.busy ? null : hum(mine);
     const mineStill = () => active(mine) && mine.thought === thought;
     const body = JSON.stringify({ text: heard, cut, wheels: connected(), ahead: distance(), doing: Boolean(mine.wheels && !mine.wheels.signal.aborted), times: mine.times, moved: lastMoves(), lost: justLost() });
-    let head = { mood: 'happy', moves: [] }, reply = null, telling = null, finished = false;
+    let head = { mood: 'happy', moves: [] }, reply = null, telling = null, finished = false, moving = false;
     mine.times = null;
     const begin = async () => {
       times.push(since());
@@ -158,7 +158,7 @@ async function answer(mine, sound) {
       if (!mineStill()) return;
       mine.thinking = null;
       setMood(head.mood);
-      await tell(mine, reply, head.moves, () => { mine.times ??= [...times, since()]; });
+      await tell(mine, reply, () => head.moves, () => { moving = true; mine.times ??= [...times, since()]; });
     };
     try {
       for await (const line of lines('api/ask', body, thought.signal)) {
@@ -172,8 +172,11 @@ async function answer(mine, sound) {
           finished = true;
           reply?.end();
           if (!reply) telling = begin();
-          // Moves named only in the middle of the answer.
-          else if (!head.moves.length && line.moves.length) drive(mine, line.moves);
+          // Moves named only in the middle of the answer, or a second program that corrects the first.
+          else if (line.again || !head.moves.length) {
+            if (line.again && !moving) head = { ...head, moves: line.moves };
+            else if (line.moves.length) drive(mine, line.moves);
+          }
         }
       }
       if (!finished) throw new Error('broken off');
@@ -194,14 +197,15 @@ async function answer(mine, sound) {
 }
 
 // Says it and does it. The moves begin with the first word.
-async function tell(mine, what, moves = [], begins = () => {}) {
+async function tell(mine, what, moves = () => [], begins = () => {}) {
   const words = typeof what === 'string' ? speech(what) : what;
   let begun = false;
   const go = () => {
     if (begun || !active(mine)) return;
     begun = true;
     begins();
-    if (moves.length) drive(mine, moves);
+    const now = moves();
+    if (now.length) drive(mine, now);
   };
   // Someone is speaking right now: keep the words for later.
   if (words && ears()?.busy) { mine.left = words; go(); return; }
@@ -221,14 +225,9 @@ async function drive(mine, moves) {
   mine.wheels?.abort();
   const wheels = mine.wheels = new AbortController();
   mine.signal.addEventListener('abort', () => wheels.abort(), { once: true });
-  let quiet = 0;
   const wall = await perform(moves, wheels.signal, {
-    // The ears miss a moment while they learn a new noise, so quick steps must not do it each time.
-    onStep() {
-      if (performance.now() < quiet) return;
-      quiet = performance.now() + 1500;
-      ears()?.disturb?.();
-    },
+    // While Pika talks, the noise is its voice too, so it is no use for later.
+    onStep: noise => ears()?.disturb?.(talking() ? undefined : noise),
     // Words from inside a program wait until nobody else is speaking.
     async say(text, alive) {
       await keep(text);

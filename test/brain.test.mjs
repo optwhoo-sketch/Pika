@@ -74,6 +74,18 @@ test('every example for Claude is a program it would really get', async () => {
   assert.deepEqual(await walk('Объедь'), [0, 7]);
 });
 
+test('understands a stop inside, a turn the other way and a second thought', () => {
+  assert.deepEqual(parseProgram('if wall 40 (stop) else (right -1, back -2 slow, right 0)'), [
+    { near: 40, then: [{ stop: true }], else: [{ move: 'left', times: 1 }, { move: 'forward', speed: 'slow', times: 2 }] },
+  ]);
+  assert.deepEqual(parseReply('[happy] {stop, left 1} Да.').moves, [{ move: 'left', times: 1 }]);
+  const { moves, again, say } = parseReply('[happy] {left 1} Еду. Нет, не так. [happy] {right 1} Еду направо.');
+  assert.deepEqual({ moves, again, say }, { moves: [{ move: 'right', times: 1 }], again: true, say: 'Еду. Нет, не так. Еду направо.' });
+  const back = parseReply('[happy] {left 1} Еду. [happy] {stop} Стою.');
+  assert.deepEqual([back.moves, back.stop, back.again], [[], true, true]);
+  assert.deepEqual(parseReply('[happy] {nod} Раз. {spin} Два.').moves.map(m => m.move), ['nod', 'spin']);
+});
+
 test('runs a program until it is stopped', async () => {
   const run = async (text, { steps = 100, wall = () => false, random } = {}) => {
     const did = [];
@@ -88,6 +100,8 @@ test('runs a program until it is stopped', async () => {
   assert.equal(await run('repeat 2 (repeat 2 (nod), say «Бип»), wait 3'), 'nod,nod,Бип,nod,nod,Бип,wait 3');
   assert.equal(await run('if wall 30 (left 1) else (right 1)', { wall: cm => cm === 30 }), 'left');
   assert.equal(await run('if wall (left 1), nod'), 'nod');
+  let far = 3;
+  assert.equal(await run('forever (repeat 2 (if wall 40 (stop) else (forward 1))), nod', { wall: () => far-- <= 0 }), 'forward,forward,forward');
   assert.equal(await run('either (left 1) or (right 1)', { random: () => 0.9 }), 'right');
   assert.ok(plain(parseProgram('forward 2, nod')) && !plain(parseProgram('forward wall')) && !plain(parseProgram('repeat 2 (nod)')));
 });
@@ -178,6 +192,14 @@ test('hears a friend over its own voice and wheels, but not itself', () => {
   const own = (level, times) => Array.from({ length: times }, (_, i) => [i % 3 ? level : level / 5, 0.1, true]);
   assert.deepEqual(listenTo([[0.003, 1], ...own(0.05, 60)]), []);
   assert.deepEqual(listenTo([[0.003, 1], ...own(0.05, 20), [0.2, 0.4, true], [0.2, 0.6], [0.003, 1]]), ['start', 'pause', 'done']);
+});
+
+test('hears a friend at the very moment of a turn it knows', () => {
+  const decide = detector(), run = (level, seconds) => { const all = []; for (let t = 0; t < seconds; t += 0.05) all.push(decide(level, 0.05, true)); return all; };
+  run(0.05, 1);
+  for (const kind of ['straight', 'turn', 'straight']) { decide.disturb(kind); assert.ok(!run(0.05, 1).includes('start')); }
+  decide.disturb('turn');
+  assert.ok(run(0.2, 0.4).includes('start'));
 });
 
 test('knows its own words and a call to stop', () => {

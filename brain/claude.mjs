@@ -9,6 +9,7 @@ export const MOODS = ['happy', 'sad', 'surprised', 'sleepy', 'love', 'curious', 
 export const MOVES = ['forward', 'back', 'left', 'right', 'spin', 'spinleft', 'nod', 'wiggle', 'dance'];
 
 const MOST = 60, DEEPEST = 6; // steps in one program, blocks inside blocks
+const OPPOSITE = { forward: 'back', back: 'forward', left: 'right', right: 'left', spin: 'spinleft', spinleft: 'spin' };
 const amount = (word, least, most, otherwise) => {
   const n = parseFloat(word);
   return Number.isFinite(n) ? Math.min(most, Math.max(least, n)) : otherwise;
@@ -41,7 +42,7 @@ export function parseProgram(text) {
     const word = words[at++].toLowerCase(), args = [];
     if (word === '(') { at--; return { repeat: 1, body: block(depth) }; }
     while (at < words.length && !/^[(),«"]/.test(words[at])) args.push(words[at++].toLowerCase());
-    const number = args.find(a => /^\d/.test(a));
+    const number = args.find(a => /^-?\d/.test(a));
     if (word === 'forever' || word === 'repeat') {
       const body = block(depth);
       if (!body.length) return null;
@@ -64,17 +65,25 @@ export function parseProgram(text) {
       const said = /^[«"]/.test(words[at] ?? '') ? words[at++].replace(/[«»"]/g, '').trim().slice(0, 200) : '';
       return said ? { say: said } : null;
     }
-    if (!MOVES.includes(word)) return null;
+    if (word === 'stop') return { stop: true };
+    if (!MOVES.includes(word) || Number(number) === 0) return null;
     const speed = args.find(a => a === 'fast' || a === 'slow');
     if (word === 'forward' && args.includes('wall')) return { move: word, times: 1, until: amount(number, 12, 150, 20), ...(speed && { speed }) };
-    return { move: word, ...(speed && { speed }), times: amount(number, 0.1, 30, 1) };
+    // "right -1" is a turn to the left.
+    const other = number?.startsWith('-') && OPPOSITE[word];
+    return { move: other || word, ...(speed && { speed }), times: amount(number?.replace('-', ''), 0.1, 30, 1) };
   }
   const all = [];
   while (at < words.length) { all.push(...list(0)); at++; } // a stray ")" does not end the program
   return all;
 }
 
-export const parseMoves = text => [...text.matchAll(/\{([^}]*)\}/g)].flatMap(m => parseProgram(m[1]));
+export function parseMoves(text) {
+  const all = [...text.matchAll(/\{([^}]*)\}/g)].flatMap(m => parseProgram(m[1]));
+  // A stop at the very start is for the old program, not for this one.
+  while (all[0]?.stop) all.shift();
+  return all;
+}
 // A program as Claude wrote it, for the log.
 const written = text => [...text.matchAll(/\{[^}]*\}/g)].map(m => m[0].replace(/\s+/g, ' ')).join(' ');
 // An order to stand still, which is not the same as no order at all.
@@ -119,7 +128,10 @@ export function parseReply(text) {
   const m = /^\s*\[(\w+)\]\s*/.exec(text);
   const mood = m && MOODS.includes(m[1]) ? m[1] : 'happy';
   const say = clean(m ? text.slice(m[0].length) : text);
-  return { say, mood, moves: parseMoves(text), ...(stops(text) && { stop: true }), ...(text.includes('{') && { program: written(text) }) };
+  // Sometimes Claude corrects itself and starts again, with a new mood and program. The last one counts.
+  const starts = [...text.matchAll(/\[\w+\]\s*\{/g)], again = starts.length > 1;
+  const order = again ? text.slice(starts.at(-1).index) : text;
+  return { say, mood, moves: parseMoves(order), ...(again && { again }), ...(stops(order) && { stop: true }), ...(text.includes('{') && { program: written(text) }) };
 }
 
 export class Claude {

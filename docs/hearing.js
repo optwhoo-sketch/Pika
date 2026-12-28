@@ -32,7 +32,7 @@ export function resample(chunks, from) {
 export function detector() {
   let floor = 0.006, noise = 0, settle = 0, wasNoisy = false, voice = 0, silence = 0, total = 0, started = false, paused = false;
   const decide = (level, seconds, noisy = false) => {
-    if (noisy && !wasNoisy) { noise = 0; settle = 0.4; }
+    if (noisy && !wasNoisy) { noise = 0; settle = 0.4; kind = null; }
     wasNoisy = noisy;
     if (settle > 0 && !started) {
       // Learn how loud Pika is before judging anyone else.
@@ -63,8 +63,16 @@ export function detector() {
     started = false; voice = 0;
     return long ? 'done' : 'nothing';
   };
-  // The noise is about to change, for example the wheels turn the other way.
-  decide.disturb = () => { settle = 0.3; noise = 0; };
+  // The noise is about to change, for example the wheels turn the other way. A `kind` of noise
+  // is learned only once: while learning, a friend's "stop" would be missed.
+  const known = new Map();
+  let kind = null;
+  decide.disturb = next => {
+    if (kind) known.set(kind, noise);
+    kind = next ?? null;
+    if (known.has(kind)) { noise = known.get(kind); return; }
+    settle = 0.3; noise = 0;
+  };
   decide.levels = () => ({ floor, noise });
   return decide;
 }

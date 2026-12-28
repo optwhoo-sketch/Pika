@@ -93,7 +93,7 @@ export function handler({ pages, claude, ears, voice }) {
         if (!reply) return;
         console.log(`Claude в ${new Date().toTimeString().slice(0, 8)}: первая фраза ${first ?? since()} с, весь ответ ${since()} с`);
         console.log(`Пика [${reply.mood}]:`, reply.say, reply.program ?? '');
-        lines([...sentences.end(), { done: true, moves: reply.moves, ...(reply.stop && { stop: true }) }]);
+        lines([...sentences.end(), { done: true, moves: reply.moves, ...(reply.stop && { stop: true }), ...(reply.again && { again: true }) }]);
         return response.end();
       }
       if (path === '/api/version') return send(200, { version: await version(pages) });

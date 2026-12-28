@@ -172,12 +172,12 @@ export function lastMoves() {
 
 // Drives one step. `until` is how near something must be, in centimetres, to end a drive
 // that has no length of its own. Returns 'wall' if a wall ended the step.
-const BLIND = 20_000, STUCK = 3000;
+const BLIND = 20_000, STUCK = 3000, ENOUGH = 60_000;
 async function drive([l, r, ms, degrees], alive, { timed, until, onStep }) {
   const ahead0 = l + r > 0, limit = until ?? WALL;
   const near = () => ahead0 && seen(limit);
   if (near()) { story.push(`${l},${r}:wall`); await pause(200); return 'wall'; }
-  onStep();
+  onStep(`${l + r ? 'straight' : 'turn'} ${Math.abs(l)}`);
   auto = null; lowest = 0;
   setAuto(Math.sign(l) * Math.min(Math.abs(l), NEAR_WALL), Math.sign(r) * Math.min(Math.abs(r), NEAR_WALL));
   dispatchEvent(new CustomEvent('look', { detail: { x: Math.sign(l - r), y: Math.sign(l + r) } }));
@@ -188,9 +188,10 @@ async function drive([l, r, ms, degrees], alive, { timed, until, onStep }) {
     const now = performance.now();
     if (until) {
       // The sensor can miss a wall. Then the distance stays the same although the wheels turn,
-      // or nothing is seen for longer than any room is long.
-      if (ahead > 0 && now - Math.max(begin, sameAt) > STUCK) trouble = 'stuck';
-      else if (now - begin > BLIND) trouble = 'blind';
+      // or nothing new is seen for longer than any room is long.
+      const same = now - Math.max(begin, sameAt);
+      if (ahead > 0 && same > STUCK) trouble = 'stuck';
+      else if (same > BLIND || now - begin > ENOUGH) trouble = 'blind';
       return Boolean(trouble);
     }
     if (!turn) return now >= end;
