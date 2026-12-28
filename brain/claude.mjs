@@ -151,6 +151,7 @@ export class Claude {
       let event;
       try { event = JSON.parse(line); } catch { return; }
       if (this.waiter?.child !== child) return;
+      if (event.type === 'stream_event' || event.subtype === 'init') this.waiter.begins();
       const delta = event.type === 'stream_event' && event.event?.delta;
       if (delta?.type === 'text_delta') this.waiter.write(delta.text);
       if (event.type !== 'result') return;
@@ -171,15 +172,29 @@ export class Claude {
     signal?.throwIfAborted();
     if (!this.child) this.start();
     const { child } = this;
-    let timer, interrupt, pieces = 0;
+    let timer, interrupt, begun = false, pieces = 0;
+    // An interrupt sent before Claude has taken up the words would be lost, so it waits for that.
+    const begins = () => {
+      if (begun) return;
+      begun = true;
+      if (signal?.aborted) interrupt();
+    };
     try {
       const reply = await new Promise((resolve, reject) => {
-        this.waiter = { child, resolve, reject, write: piece => { pieces++; write(piece); } };
-        const limit = ms => { timer = setTimeout(() => { child.kill(); reject(new Error('Claude Code took too long')); }, ms); };
+        this.waiter = { child, resolve, reject, write: piece => { pieces++; write(piece); }, begins };
+        const limit = ms => {
+          timer = setTimeout(() => {
+            // It takes a moment to die, and the next turn must not talk to it any more.
+            if (this.child === child) this.child = null;
+            child.kill();
+            reject(new Error('Claude Code took too long'));
+          }, ms);
+        };
         limit(this.timeout);
         child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } }) + '\n');
         // The turn still ends with a result of its own; only then may the next one begin.
         interrupt = () => {
+          if (!begun) return;
           child.stdin.write(JSON.stringify({ type: 'control_request', request_id: randomUUID(), request: { subtype: 'interrupt' } }) + '\n');
           clearTimeout(timer);
           limit(3000);

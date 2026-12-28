@@ -11,6 +11,15 @@ createInterface({ input: process.stdin }).on('line', line => {
   const text = asked.message.content[0].text;
   if (text === 'умри') process.exit(3);
   const out = o => console.log(JSON.stringify(o));
+  // Like the real one, it is deaf to an interrupt until the turn has begun.
+  if (text === 'рано') {
+    turn++;
+    return setTimeout(() => {
+      slow = () => out({ type: 'result', subtype: 'error_during_execution', is_error: true });
+      out({ type: 'system', subtype: 'init' });
+    }, 100);
+  }
+  if (text === 'завис') return;
   if (!turn++) out({ type: 'system', subtype: 'init' });
   if (text === 'лимит') return out({ type: 'result', subtype: 'success', is_error: true, result: 'limit reached' });
   // A long answer that only an interrupt ends.

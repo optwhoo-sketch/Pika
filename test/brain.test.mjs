@@ -139,6 +139,18 @@ test('new words cut off an answer that is still being written', async () => {
   assert.equal((await next).say, '2: другое, ключ нет');
   await assert.rejects(claude.ask('поздно', undefined, AbortSignal.abort()), { name: 'AbortError' });
   assert.equal((await claude.ask('ещё')).say, '3: ещё, ключ нет');
+  const early = new AbortController(), dropped = claude.ask('рано', undefined, early.signal);
+  setTimeout(() => early.abort(), 10);
+  await assert.rejects(dropped, { name: 'AbortError' });
+  assert.equal((await claude.ask('потом')).say, '5: потом, ключ нет');
+  claude.stop();
+});
+
+test('after a hang the next words go to a new Claude, not to the dying one', async () => {
+  const claude = new Claude({ command: join(here, 'fake-claude.mjs'), persona: 'тест', cwd: tmpdir(), timeout: 1000 });
+  const stuck = claude.ask('завис'), next = claude.ask('снова');
+  await assert.rejects(stuck, /too long/);
+  assert.equal((await next).say, '1: снова, ключ нет');
   claude.stop();
 });
 
