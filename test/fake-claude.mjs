@@ -8,7 +8,8 @@ createInterface({ input: process.stdin }).on('line', line => {
     if (asked.request.subtype === 'interrupt' && slow) { slow(); slow = null; }
     return;
   }
-  const text = asked.message.content[0].text;
+  const { content } = asked.message, picture = content.find(c => c.type === 'image');
+  const text = content.find(c => c.type === 'text').text + (picture ? ` + ${picture.source.media_type} ${picture.source.data}` : '');
   if (text === 'умри') process.exit(3);
   const out = o => console.log(JSON.stringify(o));
   // Like the real one, it is deaf to an interrupt until the turn has begun.
